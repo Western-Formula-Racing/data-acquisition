@@ -74,6 +74,11 @@ function createWsService() {
       speed: 0, throttle: 0, brake: 0, steer: 0, soc: 92,
       motorT: 42, packT: 34, ax: 0, ay: 0,
     };
+    // Lap length in sim-speed units. ~20 is a fast straight, so 260 is about
+    // a 13s lap — quick enough that the minimap dot is obviously moving.
+    const LAP_LEN = 260;
+    let lapDist = 0;
+
     simTimer = setInterval(() => {
       t += 0.1;
       const cyc = t % 24;
@@ -114,6 +119,9 @@ function createWsService() {
         decoded = frames.map((f) => simFallbackDecode(f.canId, f.data, f.time)).filter(Boolean);
       }
       if (decoded) ingest(Array.isArray(decoded) ? decoded : [decoded]);
+
+      lapDist += Math.max(0, sim.speed) * 0.05;
+      window.telemetryStore?.setTrack(lapDist / LAP_LEN);
     }, 50);
     setMode('sim');
   }
@@ -218,6 +226,9 @@ function createWsService() {
   function disconnect() {
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = 0; }
     if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
       ws.onclose = null;
       try { ws.close(1000); } catch (_) {}
       ws = null;

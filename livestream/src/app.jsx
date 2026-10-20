@@ -115,7 +115,8 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
   "layout": "side-by-side",
   "showWaveforms": true,
   "showGTrail": true,
-  "activeVariant": "A"
+  "activeVariant": "A",
+  "youtubeBg": false
 }/*EDITMODE-END*/;
 
 function App() {
@@ -191,6 +192,7 @@ function App() {
     <window.VideoStage
       overlay={<window.OverlayBroadcastBar carNumber={tweaks.carNumber} />}
       mediamtxHost={tweaks.mediamtxHost || null}
+      youtubeBg={!!tweaks.youtubeBg}
       carNumber={tweaks.carNumber}
     />
   );
@@ -198,6 +200,7 @@ function App() {
     <window.VideoStage
       overlay={<window.OverlayCornerHud carNumber={tweaks.carNumber} />}
       mediamtxHost={tweaks.mediamtxHost || null}
+      youtubeBg={!!tweaks.youtubeBg}
       carNumber={tweaks.carNumber}
     />
   );
@@ -320,6 +323,23 @@ function App() {
             <div style={{ fontSize: 10, color: '#888', marginTop: 6, lineHeight: 1.5 }}>
               Pulls <code>/car-camera/whep</code> on port 8889 — same path PECAN uses.
               Leave blank for placeholder; OBS can layer real video underneath.
+            </div>
+          </Section>
+
+          <Section title="Mockup background">
+            <div style={{ display: 'flex', gap: 6 }}>
+              {[false, true].map((on) => (
+                <button key={on ? 'yt-on' : 'yt-off'}
+                  onClick={() => update({ youtubeBg: on })}
+                  style={{ ...btnStyle, flex: 1,
+                    background: !!tweaks.youtubeBg === on ? window.COL.accent : 'transparent',
+                    color: !!tweaks.youtubeBg === on ? '#0a0a0b' : '#e4e4e7' }}>
+                  {on ? 'YouTube on' : 'YouTube off'}
+                </button>
+              ))}
+            </div>
+            <div style={{ fontSize: 10, color: '#888', marginTop: 6, lineHeight: 1.5 }}>
+              Muted loop from 0:06 behind the overlay. Separate from the MediaMTX feed.
             </div>
           </Section>
 

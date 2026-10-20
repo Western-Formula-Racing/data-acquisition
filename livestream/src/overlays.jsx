@@ -31,6 +31,11 @@ function OverlayBroadcastBar({ carNumber = 33 }) {
         <window.TeamMark carNumber={carNumber} />
       </div>
 
+      {/* Above the ticker, left side — clear of the RPM gauge */}
+      <div style={{ position: 'absolute', left: 40, bottom: 158 }}>
+        <window.TrackMap width={236} height={150} />
+      </div>
+
       {/* Top-right: REC + connection */}
       <div style={{ position: 'absolute', top: 24, right: 24,
         display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
@@ -162,6 +167,11 @@ function OverlayCornerHud({ carNumber = 33 }) {
       {/* Top-left: small team lockup */}
       <div style={{ position: 'absolute', top: 32, left: 32 }}>
         <window.TeamMark carNumber={carNumber} />
+      </div>
+
+      {/* Left column, above the g-force circle */}
+      <div style={{ position: 'absolute', top: 124, left: 36 }}>
+        <window.TrackMap width={270} height={180} />
       </div>
 
       {/* Top-right: session + REC */}

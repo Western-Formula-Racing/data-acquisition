@@ -278,6 +278,130 @@ function Waveform({ signal, width = 320, height = 70, color = COL.accent, label,
   );
 }
 
+// ─── F1-style track minimap ────────────────────────────────────────────
+// Reads synthetic track_x / track_y the same way GCircle reads ax / ay.
+function TrackMap({ width = 250, height = 168 }) {
+  window.useTelemetry();
+  const store = window.telemetryStore;
+  const x = store.get('track_x')?.value;
+  const y = store.get('track_y')?.value;
+  const heading = store.get('track_heading')?.value ?? 0;
+  const hasFix = typeof x === 'number' && typeof y === 'number';
+
+  const trailRef = React.useRef([]);
+  React.useEffect(() => {
+    if (!hasFix) return;
+    const trail = trailRef.current;
+    const last = trail[trail.length - 1];
+    if (!last || Math.hypot(last.x - x, last.y - y) > 0.8) {
+      trail.push({ x, y, t: Date.now() });
+    }
+    const cutoff = Date.now() - 2200;
+    while (trail.length && trail[0].t < cutoff) trail.shift();
+    if (trail.length > 48) trail.splice(0, trail.length - 48);
+  });
+
+  const circuit = window.TRACK_CIRCUIT;
+  const pts = circuit?.points ?? [];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const p of pts) {
+    minX = Math.min(minX, p.x);
+    minY = Math.min(minY, p.y);
+    maxX = Math.max(maxX, p.x);
+    maxY = Math.max(maxY, p.y);
+  }
+  const padX = 14;
+  const padTop = 22;
+  const padBottom = 12;
+  const bw = Math.max(1, maxX - minX);
+  const bh = Math.max(1, maxY - minY);
+  const availW = width - padX * 2;
+  const availH = height - padTop - padBottom;
+  const scale = Math.min(availW / bw, availH / bh);
+  const ox = padX + (availW - bw * scale) / 2;
+  const oy = padTop + (availH - bh * scale) / 2;
+  const project = (p) => ({
+    x: ox + (p.x - minX) * scale,
+    y: oy + (p.y - minY) * scale,
+  });
+
+  const outline = pts.length
+    ? pts.map((p, i) => {
+        const s = project(p);
+        return `${i === 0 ? 'M' : 'L'}${s.x.toFixed(1)} ${s.y.toFixed(1)}`;
+      }).join(' ') + ' Z'
+    : '';
+
+  let finish = null;
+  if (circuit?.pointAt) {
+    const sf = circuit.pointAt(0);
+    const ahead = circuit.pointAt(0.012);
+    const a = project(sf);
+    const c = project(ahead);
+    const dx = c.x - a.x;
+    const dy = c.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    finish = { x: a.x, y: a.y, nx: -dy / len, ny: dx / len };
+  }
+
+  const car = hasFix ? project({ x, y }) : null;
+  const now = Date.now();
+
+  return (
+    <div style={{
+      width, height, position: 'relative', overflow: 'hidden',
+      background: 'rgba(10,10,11,0.55)',
+      border: `1px solid ${COL.chrome}`,
+      borderLeft: `2px solid ${COL.accent}`,
+      backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
+    }}>
+      <div style={{
+        position: 'absolute', top: 6, left: 10, zIndex: 1,
+        fontFamily: FONT.label, fontSize: 9, letterSpacing: 1.4,
+        color: COL.textDim, textTransform: 'uppercase',
+      }}>Track</div>
+      <svg width={width} height={height} style={{ display: 'block' }}>
+        {outline && (
+          <>
+            <path d={outline} fill="none" stroke="rgba(0,0,0,0.72)"
+              strokeWidth={6} strokeLinejoin="round" strokeLinecap="round" />
+            <path d={outline} fill="none" stroke="rgba(244,244,245,0.88)"
+              strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
+          </>
+        )}
+        {finish && (
+          <line
+            x1={finish.x - finish.nx * 7} y1={finish.y - finish.ny * 7}
+            x2={finish.x + finish.nx * 7} y2={finish.y + finish.ny * 7}
+            stroke={COL.accent} strokeWidth={2} />
+        )}
+        {car && trailRef.current.map((p, i) => {
+          if (i === 0) return null;
+          const prev = trailRef.current[i - 1];
+          const a = project(prev);
+          const b = project(p);
+          const age = (now - p.t) / 2200;
+          return (
+            <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y}
+              stroke={COL.accent} strokeWidth={2.2}
+              strokeLinecap="round" opacity={Math.max(0, 1 - age)} />
+          );
+        })}
+        {car && (
+          <>
+            <line
+              x1={car.x} y1={car.y}
+              x2={car.x + Math.cos(heading) * 12}
+              y2={car.y + Math.sin(heading) * 12}
+              stroke={COL.accent} strokeWidth={2} strokeLinecap="round" />
+            <circle cx={car.x} cy={car.y} r={5} fill={COL.accent} stroke="#fff" strokeWidth={1.25} />
+          </>
+        )}
+      </svg>
+    </div>
+  );
+}
+
 // ─── Warning flash (low SOC / over-temp) ────────────────────────────────
 function WarningFlash() {
   const store = window.telemetryStore;
@@ -353,6 +477,6 @@ function TeamMark({ carNumber = 33, dark = true }) {
 }
 
 Object.assign(window, {
-  COL, FONT, BigNumber, BarMeter, RpmGauge, GCircle, Waveform,
+  COL, FONT, BigNumber, BarMeter, RpmGauge, GCircle, Waveform, TrackMap,
   WarningFlash, RecIndicator, TeamMark,
 });
