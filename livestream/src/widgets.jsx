@@ -177,6 +177,26 @@ function RpmGauge({ rpm = 0, max = 8000, size = 220, redline = 6500, label = 'RP
   );
 }
 
+// Sponsor lockup for the IMU g-meter. Commented out until the sponsor
+// mockup is needed. White wordmark, transparent background.
+/*
+function PoweredByAdNav({ width = 150 }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 1, lineHeight: 1 }}>
+      <div style={{
+        fontFamily: FONT.mono, fontSize: 8, letterSpacing: 1.5,
+        color: COL.textDim, textTransform: 'uppercase',
+      }}>Powered by</div>
+      <img
+        src="src/assets/advanced-navigation.webp"
+        alt="Advanced Navigation"
+        style={{ width, height: 'auto', display: 'block' }}
+      />
+    </div>
+  );
+}
+*/
+
 // ─── G-force dot with trail ────────────────────────────────────────────
 function GCircle({ size = 160, maxG = 2.0 }) {
   const store = window.telemetryStore;
@@ -201,6 +221,7 @@ function GCircle({ size = 160, maxG = 2.0 }) {
   const sy = (g) => cy - (g / maxG) * r;
 
   return (
+    <div style={{ width: size }}>
     <div style={{ position: 'relative', width: size, height: size }}>
       <svg width={size} height={size}>
         <circle cx={cx} cy={cy} r={r + 4} fill="rgba(0,0,0,0.65)" />
@@ -233,6 +254,12 @@ function GCircle({ size = 160, maxG = 2.0 }) {
       }}>
         {ax.toFixed(2)}g / {ay.toFixed(2)}g
       </div>
+    </div>
+    {/*
+    <div style={{ marginTop: 8, paddingLeft: 2 }}>
+      <PoweredByAdNav width={size - 4} />
+    </div>
+    */}
     </div>
   );
 }
@@ -349,7 +376,7 @@ function TrackMap({ width = 250, height = 168 }) {
 
   return (
     <div style={{
-      width, height, position: 'relative', overflow: 'hidden',
+      width, position: 'relative', overflow: 'hidden',
       background: 'rgba(10,10,11,0.55)',
       border: `1px solid ${COL.chrome}`,
       borderLeft: `2px solid ${COL.accent}`,
