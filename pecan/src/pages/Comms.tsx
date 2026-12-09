@@ -12,6 +12,7 @@ import {
 import CarVideoFeed from '../components/CarVideoFeed';
 import CommsSensorStrip, { loadPinnedSensors, type CommsSensorConfig } from '../components/CommsSensorStrip';
 import LinkHealthPanel from '../components/comms/LinkHealthPanel';
+import { isViewerOnly } from '../lib/baseStation';
 
 const jitsiBaseUrl = import.meta.env.VITE_JITSI_URL || `http://${window.location.hostname}:8000`;
 
@@ -189,7 +190,7 @@ export default function Comms() {
             <div className="flex-1 flex flex-col lg:flex-row gap-4 min-h-0">
                 {/* Car Video Feed — top on mobile, left on desktop */}
                 <div className="lg:flex-1 h-48 lg:h-auto bg-data-module-bg rounded-xl border border-sidebarfg/10 overflow-hidden">
-                    <CarVideoFeed />
+                    <CarVideoFeed allowQualityChange={!isViewerOnly()} />
                 </div>
 
                 {/* Jitsi Audio — bottom on mobile, right panel on desktop */}

@@ -10,6 +10,8 @@ import {
     getActiveDbcText,
     usingCachedDBC,
     forceCache,
+    getActiveDbcSignals,
+    formatCanId,
 } from './canProcessor';
 import { Dbc, Can } from 'candied';
 import exampleDbc from '../assets/example.dbc?raw';
@@ -560,5 +562,37 @@ describe('setActiveDbcText', () => {
         const processor = await createCanProcessor();
         expect(processor).toBeDefined();
         expect(processor.data.messages.size).toBe(0);
+    });
+});
+
+describe('getActiveDbcSignals', () => {
+    afterAll(() => {
+        setActiveDbcText(exampleDbc);
+    });
+
+    it('lists signals under the msgIDs the DataStore uses', () => {
+        setActiveDbcText(
+            'VERSION ""\nNS_ :\nBS_:\nBU_: VCU INV\n\n' +
+            'BO_ 165 M165_Motor_Position_Info: 8 INV\n' +
+            ' SG_ INV_Motor_Speed : 16|16@1- (1,0) [-32768|32767] "angular_speed:rpm" Vector__XXX\n\n' +
+            'BO_ 2024 VCU_Front_IMU_1: 8 VCU\n' +
+            ' SG_ Front_Accel_X : 0|16@1- (0.01,0) [0|0] "" Vector__XXX\n' +
+            ' SG_ Front_Accel_Y : 16|16@1- (0.01,0) [0|0] "" Vector__XXX\n'
+        );
+
+        const signals = getActiveDbcSignals();
+
+        expect(signals).toContainEqual({
+            msgID: '0x0A5', messageName: 'M165_Motor_Position_Info', signalName: 'INV_Motor_Speed', unit: 'angular_speed:rpm',
+            min: -32768, max: 32767,
+        });
+        expect(signals.filter((s) => s.msgID === formatCanId(2024)).map((s) => s.signalName))
+            .toEqual(['Front_Accel_X', 'Front_Accel_Y']);
+    });
+
+    it('follows the active DBC when it changes', () => {
+        setActiveDbcText('VERSION ""\nNS_ :\nBS_:\nBU_:\n');
+
+        expect(getActiveDbcSignals()).toEqual([]);
     });
 });

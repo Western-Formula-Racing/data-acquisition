@@ -6,6 +6,7 @@ import {
 import { forceCache, clearDbcCache } from "../utils/canProcessor";
 import { getBaseStationConfig, isViewerOnly } from "../lib/baseStation";
 import { BaseStationDbcSettings } from "./BaseStationDbcSettings";
+import SystemLinkSettingsTab from "./systemlink/SystemLinkSettingsTab";
 import { useState, useEffect } from "react";
 import { Button } from "./Button";
 import { useAllSignals } from "../lib/useDataStore";
@@ -23,9 +24,18 @@ import { useTheme } from "next-themes";
 const RETENTION_STORAGE_KEY = "pecan:retention-window-ms";
 const PLOT_AXIS_RANGE_STORAGE_KEY = "pecan:plot-axis-range-source";
 
+export type SettingsTab = "general" | "system-link";
+
+const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
+    { id: "general", label: "General" },
+    { id: "system-link", label: "System Link" },
+];
+
 interface SettingsModalProps {
     isOpen: boolean;
     onClose: () => void;
+    /** The tab to show each time the modal opens. */
+    initialTab?: SettingsTab;
     bannerApi: {
         showDefault: () => void;
         showCache: () => void;
@@ -137,7 +147,11 @@ function CommsSensorPicker() {
     );
 }
 
-function SettingsModal({ isOpen, onClose, bannerApi }: Readonly<SettingsModalProps>) {
+function SettingsModal({ isOpen, onClose, bannerApi, initialTab = "general" }: Readonly<SettingsModalProps>) {
+    const [tab, setTab] = useState<SettingsTab>(initialTab);
+    useEffect(() => {
+        if (isOpen) setTab(initialTab);
+    }, [isOpen, initialTab]);
     const [customWsUrl, setCustomWsUrl] = useState(() => localStorage.getItem("custom-ws-url") || "");
     const [wsCandidatesText, setWsCandidatesText] = useState(() => {
         const saved = localStorage.getItem(PECAN_WS_CANDIDATES_KEY);
@@ -249,7 +263,7 @@ function SettingsModal({ isOpen, onClose, bannerApi }: Readonly<SettingsModalPro
             onClick={handleBackdropClick}
         >
             <div
-                className="relative bg-sidebar rounded-xl shadow-2xl border border-gray-600 w-full max-w-2xl h-[80%] md:w-[66%] p-4 md:p-6 flex flex-col animate-in fade-in zoom-in-95 duration-200 overflow-hidden"
+                className="relative bg-sidebar rounded-xl shadow-2xl border border-gray-600 w-full max-w-4xl h-[85%] md:w-[80%] p-4 md:p-6 flex flex-col animate-in fade-in zoom-in-95 duration-200 overflow-hidden"
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={(e) => e.stopPropagation()}
                 role="dialog"
@@ -278,12 +292,34 @@ function SettingsModal({ isOpen, onClose, bannerApi }: Readonly<SettingsModalPro
                 </button>
 
                 {/* Header */}
-                {!isGameOpen && <h2 className="app-modal-title mb-6">Settings</h2>}
+                {!isGameOpen && <h2 className="app-modal-title mb-4">Settings</h2>}
+                {!isGameOpen && (
+                    <div role="tablist" aria-label="Settings sections" className="flex gap-1 mb-4 border-b-[1px] border-gray-600/60">
+                        {SETTINGS_TABS.map((t) => (
+                            <button
+                                key={t.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={tab === t.id}
+                                onClick={() => setTab(t.id)}
+                                className={`-mb-px px-3 py-2 text-sm font-medium border-b-2 transition-colors cursor-pointer ${
+                                    tab === t.id
+                                        ? "border-blue-500 text-white"
+                                        : "border-transparent text-gray-400 hover:text-gray-200"
+                                }`}
+                            >
+                                {t.label}
+                            </button>
+                        ))}
+                    </div>
+                )}
 
                 {/* Settings content area - scrollable for future settings */}
                 <div className="flex-1 overflow-y-auto space-y-4">
                     {isGameOpen ? (
                         <NotNotGame onClose={() => setIsGameOpen(false)} />
+                    ) : tab === "system-link" ? (
+                        <SystemLinkSettingsTab />
                     ) : (
                         <>
                             {/* Team DBC — internal build only */}

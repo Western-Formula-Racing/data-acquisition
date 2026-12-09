@@ -45,7 +45,7 @@ Check these from a device on the hotspot:
 
 | Check | Expected |
 |-------|----------|
-| Open `http://192.168.20.1` | The dashboard, with no DBC warning |
+| Open `http://192.168.20.1` | System Link, with no DBC warning |
 | Live data | Values update once the car is transmitting |
 | `http://192.168.20.1:8080` | Doesn't connect, because the firewall blocks it |
 
@@ -120,7 +120,8 @@ Browsers restrict pages that aren't on HTTPS or `localhost`. The dashboard still
 
 - **History** stays in the browser's memory for about 5 minutes, because the long-session archive needs HTTPS.
 - **The app can't be installed** to a home screen, so each visit loads from the Pi.
-- **Microphone and USB CAN adapters** don't work, so those pages are hidden.
+- **The microphone** doesn't work. System Link's push-to-talk shows as not set up, since there's also no voice link to the car yet.
+- **USB CAN adapters** don't work, so that setting is hidden.
 
 ## Many viewers
 

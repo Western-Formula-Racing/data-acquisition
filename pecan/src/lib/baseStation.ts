@@ -15,15 +15,16 @@ export interface BaseStationConfig {
 const CONFIG_TIMEOUT_MS = 1500;
 const DEFAULT_WS_PORT = 9080;
 
+/** Where a viewer lands, since it's the page a base station keeps open. */
+export const VIEWER_HOME_PATH = "/system-link";
+
 /** Pages that send to the car, need the internet, or need something on this device. */
 const VIEWER_HIDDEN_PATHS = new Set([
   "/",
   "/account",
   "/can-transmitter",
   "/chargecart",
-  "/comms",
   "/sensor-validator",
-  "/system-link",
   "/throttle-mapper",
 ]);
 

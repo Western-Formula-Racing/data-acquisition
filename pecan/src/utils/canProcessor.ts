@@ -632,6 +632,44 @@ export function getDbcMessages(dbcData: any): MessageInfo[] {
   return messages;
 }
 
+export interface DbcSignalRef {
+  msgID: string;
+  messageName: string;
+  signalName: string;
+  unit: string;
+  /** The DBC's declared range. Often [0|0], meaning it doesn't say. */
+  min: number;
+  max: number;
+}
+
+let signalListDbc: string | null = null;
+let signalList: DbcSignalRef[] = [];
+
+/**
+ * Every signal in the active DBC, so a picker can offer signals that haven't arrived yet.
+ * msgID matches what the DataStore uses.
+ */
+export function getActiveDbcSignals(): DbcSignalRef[] {
+  if (signalListDbc === dbcFile) return signalList;
+  signalListDbc = dbcFile;
+  try {
+    signalList = getDbcMessages(new Dbc().load(dbcFile)).flatMap((message) =>
+      message.signals.map((signal: { signalName: string; unit?: string; min?: number; max?: number }) => ({
+        msgID: formatCanId(message.canId),
+        messageName: message.messageName,
+        signalName: signal.signalName,
+        unit: signal.unit ?? "",
+        min: signal.min ?? 0,
+        max: signal.max ?? 0,
+      }))
+    );
+  } catch (error) {
+    console.warn("[getActiveDbcSignals] Could not parse the active DBC:", error);
+    signalList = [];
+  }
+  return signalList;
+}
+
 /**
  * Create a CAN processing pipeline
  * @returns Object with methods to process CAN messages

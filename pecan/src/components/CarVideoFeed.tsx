@@ -8,6 +8,10 @@ interface CarVideoFeedProps {
     mediamtxHost?: string;
     /** Car Pi host for quality control (defaults to 10.71.1.10) */
     carHost?: string;
+    /** False on a view-only device: picking a quality restarts the car's camera. */
+    allowQualityChange?: boolean;
+    /** Fill the parent edge to edge with no status badge, for a page that draws its own. */
+    bare?: boolean;
 }
 
 const QUALITY_OPTIONS: { value: VideoQuality; label: string; desc: string; icon: React.ReactNode }[] = [
@@ -16,24 +20,27 @@ const QUALITY_OPTIONS: { value: VideoQuality; label: string; desc: string; icon:
     { value: 'high',   label: '720p', desc: '1280x720 2M',   icon: <SignalHigh className="w-3.5 h-3.5" /> },
 ];
 
-export default function CarVideoFeed({ mediamtxHost, carHost }: CarVideoFeedProps) {
+export default function CarVideoFeed({ mediamtxHost, carHost, allowQualityChange = true, bare = false }: CarVideoFeedProps) {
     const videoRef = useRef<HTMLVideoElement>(null);
     const pcRef = useRef<RTCPeerConnection | null>(null);
     const reconnectTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
     const [status, setStatus] = useState<'connecting' | 'live' | 'error' | 'offline'>('connecting');
     const [quality, setQuality] = useState<VideoQuality>('medium');
     const [switching, setSwitching] = useState(false);
+    // After the first failure, retries say "waiting" rather than flicking back to "connecting".
+    const [hasFailed, setHasFailed] = useState(false);
 
     const piHost = carHost || '10.71.1.10';
     const mtxHost = mediamtxHost || window.location.hostname;
 
     // Sync quality state from Pi on mount
     useEffect(() => {
+        if (!allowQualityChange) return;
         fetch(`http://${piHost}:8081/video/quality`)
             .then(r => r.json())
             .then(data => { if (data.quality) setQuality(data.quality); })
             .catch(() => {});
-    }, [piHost]);
+    }, [piHost, allowQualityChange]);
 
     const connect = useCallback(() => {
         pcRef.current?.close();
@@ -58,6 +65,7 @@ export default function CarVideoFeed({ mediamtxHost, carHost }: CarVideoFeedProp
         pc.oniceconnectionstatechange = () => {
             if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
                 setStatus('offline');
+                setHasFailed(true);
                 reconnectTimer.current = setTimeout(connect, 3000);
             }
         };
@@ -91,6 +99,7 @@ export default function CarVideoFeed({ mediamtxHost, carHost }: CarVideoFeedProp
             await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
         }).catch(() => {
             setStatus('error');
+            setHasFailed(true);
             reconnectTimer.current = setTimeout(connect, 3000);
         });
     }, [mtxHost]);
@@ -125,7 +134,7 @@ export default function CarVideoFeed({ mediamtxHost, carHost }: CarVideoFeedProp
     }, [connect]);
 
     return (
-        <div className="relative w-full h-full bg-black rounded-lg overflow-hidden">
+        <div className={bare ? "absolute inset-0 bg-black overflow-hidden" : "relative w-full h-full bg-black rounded-lg overflow-hidden"}>
             <video
                 ref={videoRef}
                 autoPlay
@@ -135,6 +144,7 @@ export default function CarVideoFeed({ mediamtxHost, carHost }: CarVideoFeedProp
             />
 
             {/* Status overlay — top right */}
+            {!bare && (
             <div className="absolute top-2 right-2 flex items-center gap-1.5 px-2 py-1 rounded bg-black/60 text-xs">
                 {status === 'live' && !switching && (
                     <>
@@ -157,8 +167,10 @@ export default function CarVideoFeed({ mediamtxHost, carHost }: CarVideoFeedProp
                     </>
                 )}
             </div>
+            )}
 
             {/* Quality selector — bottom right */}
+            {allowQualityChange && (
             <div className="absolute bottom-2 right-2 flex items-center gap-1 bg-black/60 rounded-lg p-1">
                 {QUALITY_OPTIONS.map((opt) => (
                     <button
@@ -177,6 +189,7 @@ export default function CarVideoFeed({ mediamtxHost, carHost }: CarVideoFeedProp
                     </button>
                 ))}
             </div>
+            )}
 
             {/* No signal placeholder */}
             {(status === 'error' || status === 'offline' || status === 'connecting') && !switching && (
@@ -184,7 +197,7 @@ export default function CarVideoFeed({ mediamtxHost, carHost }: CarVideoFeedProp
                     <div className="text-center text-sidebarfg/50">
                         <AlertCircle className="w-12 h-12 mx-auto mb-2 opacity-30" />
                         <p className="text-sm font-footer">
-                            {status === 'connecting' ? 'Connecting to car camera...' : 'Waiting for car video stream'}
+                            {status === 'connecting' && !hasFailed ? 'Connecting to car camera...' : 'Waiting for car video stream'}
                         </p>
                     </div>
                 </div>

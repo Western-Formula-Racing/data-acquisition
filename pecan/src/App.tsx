@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import "./App.css";
 import Sidebar from "./components/Sidebar";
 import Hamburger from "./components/HamburgerMenu";
-import SettingsModal from "./components/SettingsModal";
+import SettingsModal, { type SettingsTab } from "./components/SettingsModal";
 import { AuthModal } from "./components/AuthModal";
 import {
   loadDBCFromCache,
@@ -20,13 +20,14 @@ import FloatingTools from "./components/FloatingTools";
 import { useRemoteConfig } from "./lib/useRemoteConfig";
 import { updateCategories } from "./config/categories";
 import { useTimeline } from "./context/TimelineContext";
-import { getBaseStationConfig, isHiddenFromViewers, isViewerOnly } from "./lib/baseStation";
+import { getBaseStationConfig, isHiddenFromViewers, isViewerOnly, VIEWER_HOME_PATH } from "./lib/baseStation";
 
 function App() {
   const location = useLocation();
   const { clearCheckpoints } = useTimeline();
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [isAuthOpen, setIsAuthOpen] = useState<boolean>(false);
 
   const [displayCacheBanner, setDisplayCacheBanner] = useState<boolean>(false);
@@ -60,7 +61,10 @@ function App() {
     fetchConfig();
   }, [session, loadConfig]);
 
-  const openSettings = () => setIsSettingsOpen(true);
+  const openSettings = (tab: SettingsTab = "general") => {
+    setSettingsTab(tab);
+    setIsSettingsOpen(true);
+  };
   const closeSettings = () => setIsSettingsOpen(false);
   const openAuth = () => setIsAuthOpen(true);
   const closeAuth = () => setIsAuthOpen(false);
@@ -148,7 +152,7 @@ function App() {
   }, []);
 
   if (isViewerOnly() && isHiddenFromViewers(location.pathname)) {
-    return <Navigate to="/dashboard" replace />;
+    return <Navigate to={VIEWER_HOME_PATH} replace />;
   }
 
   return (
@@ -192,7 +196,7 @@ function App() {
           </div>
         )}
         <Outlet context={{ isSidebarOpen, openSettings, ...bannerApi }} />
-        <SettingsModal isOpen={isSettingsOpen} onClose={closeSettings} bannerApi={bannerApi} />
+        <SettingsModal isOpen={isSettingsOpen} onClose={closeSettings} bannerApi={bannerApi} initialTab={settingsTab} />
         <AuthModal isOpen={isAuthOpen} onClose={closeAuth} />
         <FloatingTools />
       </main>

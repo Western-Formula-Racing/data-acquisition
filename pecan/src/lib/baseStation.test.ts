@@ -92,4 +92,13 @@ describe("baseStation", () => {
     expect(isHiddenFromViewers("/dashboard")).toBe(false);
     expect(isHiddenFromViewers("/accumulator")).toBe(false);
   });
+
+  it("shows viewers System Link and Comms, and lands them on System Link", async () => {
+    const { isHiddenFromViewers, VIEWER_HOME_PATH } = await import("./baseStation");
+
+    expect(isHiddenFromViewers("/system-link")).toBe(false);
+    expect(isHiddenFromViewers("/comms")).toBe(false);
+    expect(isHiddenFromViewers("/")).toBe(true);
+    expect(VIEWER_HOME_PATH).toBe("/system-link");
+  });
 });

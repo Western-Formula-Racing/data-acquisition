@@ -80,6 +80,11 @@ function Sidebar({ onClose, isOpen, onOpenSettings, onOpenAuth }: Readonly<Input
             {/* Could create a global function to close the sidebar and use it in the component rather than passing onClose in every time */}
             <ul className="p-0">
               <SidebarOption
+                option="SYSTEM LINK"
+                path="/system-link"
+                onClose={onClose}
+              />
+              <SidebarOption
                 option="DASHBOARD"
                 path="/dashboard"
                 onClose={onClose}
@@ -108,14 +113,12 @@ function Sidebar({ onClose, isOpen, onOpenSettings, onOpenAuth }: Readonly<Input
                 path="/monitor-builder"
                 onClose={onClose}
               />
-              {!viewerOnly && (
-                <SidebarOption
-                  option="COMMS INTERFACE"
-                  path="/comms"
-                  onClose={onClose}
-                  isPending={true}
-                />
-              )}
+              <SidebarOption
+                option="COMMS INTERFACE"
+                path="/comms"
+                onClose={onClose}
+                isPending={true}
+              />
               {!viewerOnly && (
               <li>
                 <button
