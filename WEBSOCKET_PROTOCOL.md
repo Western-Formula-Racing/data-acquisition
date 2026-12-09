@@ -195,6 +195,7 @@ Published once per second by the base station.
 | `received` | `number` | Yes | UDP packets received this second |
 | `missing` | `number` | Yes | UDP packets detected missing this second |
 | `recovered` | `number` | Yes | Packets recovered via TCP this second |
+| `car_alive` | `boolean` | No | The base received a packet from the car, heartbeats included, in the last 5 seconds. An idle car's heartbeat comes every few seconds, so `received` can be 0 while the link is up |
 
 ### 4.3 `uplink_ack` — Uplink Acknowledgement
 

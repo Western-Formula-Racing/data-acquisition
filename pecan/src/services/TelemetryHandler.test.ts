@@ -31,6 +31,8 @@ describe('TelemetryHandler', () => {
   beforeEach(() => {
     handlers.clear();
     vi.clearAllMocks();
+    // A fresh handler per test, since initialize() only registers its listeners once.
+    vi.resetModules();
   });
 
   it('routes UTS and relay heartbeat frames to the heartbeat diagnostic message', async () => {
@@ -52,6 +54,34 @@ describe('TelemetryHandler', () => {
       msgID: DIAG_MSG_IDS.HEARTBEAT,
       messageName: 'Heartbeat',
       timestamp: 2000,
+    }));
+  });
+
+  it('keeps the car linked through seconds with no packets while the base still hears it', async () => {
+    const { DIAG_MSG_IDS, telemetryHandler } = await import('./TelemetryHandler');
+    telemetryHandler.initialize();
+
+    emit('system_stats', { type: 'system_stats', received: 0, missing: 0, recovered: 0, car_alive: true });
+
+    expect(ingestMessage).toHaveBeenCalledWith(expect.objectContaining({
+      msgID: DIAG_MSG_IDS.SYSTEM_STATS,
+      data: expect.objectContaining({ car_alive: { sensorReading: 1, unit: '' } }),
+    }));
+    expect(ingestMessage).toHaveBeenCalledWith(expect.objectContaining({
+      msgID: DIAG_MSG_IDS.CAR_LINK,
+      data: expect.objectContaining({ linked: expect.objectContaining({ sensorReading: 1 }) }),
+    }));
+  });
+
+  it('falls back to the packet count from a base that does not send car_alive', async () => {
+    const { DIAG_MSG_IDS, telemetryHandler } = await import('./TelemetryHandler');
+    telemetryHandler.initialize();
+
+    emit('system_stats', { type: 'system_stats', received: 0, missing: 0, recovered: 0 });
+
+    expect(ingestMessage).toHaveBeenCalledWith(expect.objectContaining({
+      msgID: DIAG_MSG_IDS.CAR_LINK,
+      data: expect.objectContaining({ linked: expect.objectContaining({ sensorReading: 0 }) }),
     }));
   });
 });

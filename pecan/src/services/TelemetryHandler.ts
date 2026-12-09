@@ -93,9 +93,10 @@ class TelemetryHandler {
   private handleDiagnosticMessage(msg: any): boolean {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return false;
 
-    // system_stats: {"received": N, "missing": N, "recovered": N}
+    // system_stats: {"received": N, "missing": N, "recovered": N, "car_alive"?: bool}
     if ('received' in msg && 'missing' in msg && 'recovered' in msg && !('canId' in msg)) {
       const ts = Date.now();
+      const hasCarAlive = typeof msg.car_alive === 'boolean';
       dataStore.ingestMessage({
         msgID: DIAG_MSG_IDS.SYSTEM_STATS,
         messageName: 'System Stats',
@@ -103,18 +104,20 @@ class TelemetryHandler {
           received: { sensorReading: Number(msg.received), unit: 'pkt/s' },
           missing: { sensorReading: Number(msg.missing), unit: 'pkt/s' },
           recovered: { sensorReading: Number(msg.recovered), unit: 'pkt/s' },
+          ...(hasCarAlive ? { car_alive: { sensorReading: msg.car_alive ? 1 : 0, unit: '' } } : {}),
         },
         rawData: '',
         timestamp: ts,
       });
-      // Car link status: car Pi sends heartbeat packets even without CAN bus connected,
-      // so received > 0 reliably means the radio link between car and base is up.
+      // The car Pi's heartbeat comes about every 3 s, so an idle car often has 0 packets
+      // in a second. car_alive covers the last 5 s. Older bases only send the count.
       const carPktRate = Number(msg.received);
+      const linked = hasCarAlive ? msg.car_alive === true : carPktRate > 0;
       dataStore.ingestMessage({
         msgID: DIAG_MSG_IDS.CAR_LINK,
         messageName: 'Car Link',
         data: {
-          linked: { sensorReading: carPktRate > 0 ? 1 : 0, unit: carPktRate > 0 ? '✓ LINKED' : '✗ NO SIGNAL' },
+          linked: { sensorReading: linked ? 1 : 0, unit: linked ? '✓ LINKED' : '✗ NO SIGNAL' },
           pkt_rate: { sensorReading: carPktRate, unit: 'pkt/s' },
         },
         rawData: '',
