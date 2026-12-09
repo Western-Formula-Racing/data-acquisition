@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronDown, ChevronUp, Flag, FolderOpen, Pause, Play, Radio } from "lucide-react";
 import { isViewerOnly } from "../lib/baseStation";
 import { useTimeline } from "../context/TimelineContext";
@@ -9,6 +9,7 @@ import { parseReplayFile, REPLAY_FRAME_HARD_CAP } from "../utils/replayParser";
 import { serializePecanV2 } from "../utils/pecanSerializer";
 import { getActiveDbcSignals, getActiveDbcText, getValueDefs, setActiveDbcText, usingCachedDBC, type DbcSignalRef } from "../utils/canProcessor";
 import { useMessageHistory } from "../lib/useDataStore";
+import { stateColor, stateColors } from "../lib/stateColors";
 import ReplayImportClipModal from "./ReplayImportClipModal";
 
 interface TimelineBarProps {
@@ -37,20 +38,6 @@ const STATE_LANES: Array<{ label: string; title: string; candidates: LaneSignal[
 /** The first of a lane's signals that the loaded DBC has. */
 function resolveLane(candidates: LaneSignal[], signals: DbcSignalRef[]): LaneSignal | null {
   return candidates.find((c) => signals.some((s) => s.msgID === c.msgID && s.signalName === c.signalName)) ?? null;
-}
-
-const STATE_FALLBACK_COLORS = ["#64748b", "#0ea5e9", "#a855f7", "#14b8a6", "#f472b6", "#eab308"];
-
-/** Red for faults, amber on the way to driving, green when driving or HV is active. */
-function stateColor(name: string, value: number): string {
-  const n = name.toUpperCase();
-  if (/FAULT|ERROR/.test(n)) return "#ef4444";
-  if (/PRECHARG|STARTUP/.test(n)) return "#f59e0b";
-  if (/DRIVE|ACTIVE/.test(n)) return "#22c55e";
-  if (/CHARG/.test(n)) return "#0ea5e9";
-  if (/BALANC/.test(n)) return "#a855f7";
-  if (/START|IDLE/.test(n)) return "#64748b";
-  return STATE_FALLBACK_COLORS[Math.abs(Math.trunc(value)) % STATE_FALLBACK_COLORS.length];
 }
 
 interface StateSegment {
@@ -147,6 +134,140 @@ function sampleToReplayFrame(sample: TelemetrySample, exportStartMs: number): Re
     dataHex,
     source: "timeline-export",
   };
+}
+
+interface StateBand {
+  label: string;
+  title: string;
+  segments: StateSegment[];
+}
+
+/** How long a tap's readout stays up on a touch screen. */
+const TOUCH_READOUT_MS = 4000;
+
+/**
+ * The car's states as coloured lanes under the timeline. Each change of state starts
+ * a new block with a gap before it, and blocks wide enough show the state's name.
+ * Pointing at a lane, or tapping it on a phone, shows what each lane was in then.
+ */
+function StateBands({ bands, startMs, durationMs }: { bands: StateBand[]; startMs: number; durationMs: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [widthPx, setWidthPx] = useState(0);
+  const [pointerPct, setPointerPct] = useState<number | null>(null);
+  const touchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const readoutRef = useRef<HTMLDivElement>(null);
+
+  // Centre the readout on the pointer, but keep it inside the timeline (and the lane labels' gutter).
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const box = readoutRef.current;
+    if (!el || !box || pointerPct === null) return;
+    const x = (pointerPct / 100) * el.clientWidth;
+    const left = Math.max(-36, Math.min(el.clientWidth - box.offsetWidth, x - box.offsetWidth / 2));
+    box.style.left = `${left}px`;
+  });
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setWidthPx(el.clientWidth));
+    ro.observe(el);
+    setWidthPx(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  useEffect(() => () => {
+    if (touchTimer.current) clearTimeout(touchTimer.current);
+  }, []);
+
+  const pctOf = (timeMs: number) => Math.max(0, Math.min(100, ((timeMs - startMs) / durationMs) * 100));
+
+  const track = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    setPointerPct(Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100)));
+    if (touchTimer.current) clearTimeout(touchTimer.current);
+    if (e.pointerType !== "mouse") {
+      touchTimer.current = setTimeout(() => setPointerPct(null), TOUCH_READOUT_MS);
+    }
+  };
+
+  const pointerMs = pointerPct === null ? null : startMs + (pointerPct / 100) * durationMs;
+  const readout =
+    pointerMs === null
+      ? []
+      : bands.map((band) => ({
+          band,
+          seg: band.segments.find((seg) => seg.startMs <= pointerMs && pointerMs < seg.endMs) ?? null,
+        }));
+
+  return (
+    <div
+      ref={ref}
+      className="relative mt-1 space-y-0.5 touch-pan-y select-none"
+      onPointerDown={track}
+      onPointerMove={track}
+      onPointerLeave={(e) => {
+        if (e.pointerType === "mouse") setPointerPct(null);
+      }}
+    >
+      {bands.map((band) => (
+        <div key={band.label} className="relative h-3.5 rounded-sm bg-[var(--color-border-subtle)]">
+          <span className="tl-muted absolute -left-9 top-0 w-8 text-right text-[10px] font-mono leading-[14px]">
+            {band.label}
+          </span>
+          {band.segments.map((seg, i) => {
+            const left = pctOf(seg.startMs);
+            const width = Math.max(0.3, pctOf(seg.endMs) - left);
+            const showName = (width / 100) * widthPx > seg.name.length * 5.5 + 8;
+            return (
+              <div
+                key={seg.startMs}
+                className={`absolute inset-y-0 overflow-hidden ${i > 0 ? "border-l-2 border-[var(--color-background)]" : ""}`}
+                style={{ left: `${left}%`, width: `${width}%`, background: seg.color }}
+              >
+                {showName && (
+                  <span className="block px-1 text-[9px] font-semibold leading-[14px] text-black/75 whitespace-nowrap">
+                    {seg.name}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ))}
+
+      {pointerPct !== null && (
+        <>
+          <div
+            className="absolute -top-0.5 -bottom-0.5 w-px bg-[var(--color-text-primary)] pointer-events-none"
+            style={{ left: `${pointerPct}%` }}
+          />
+          <div
+            ref={readoutRef}
+            className="tl-menu absolute left-0 top-full mt-1 z-40 px-2 py-1.5 pointer-events-none whitespace-nowrap"
+          >
+            <div className="tl-muted text-[10px] font-mono">{formatClock(pointerMs!)}</div>
+            {readout.map(({ band, seg }) => (
+              <div key={band.label} className="tl-text flex items-center gap-1.5 text-[11px]">
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ background: seg?.color ?? "transparent" }} />
+                <span className="font-semibold">{band.label}</span>
+                {seg ? (
+                  <>
+                    <span>{seg.name}</span>
+                    <span className="tl-muted">
+                      {formatClock(seg.startMs)} for {formatDuration(seg.endMs - seg.startMs)}
+                    </span>
+                  </>
+                ) : (
+                  <span className="tl-muted">no data</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
 }
 
 function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
@@ -310,6 +431,7 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
       const signal = laneSignals[laneIdx];
       if (!signal) return [];
       const names = getValueDefs(signal.signalName);
+      const colors = stateColors(names);
       const segments: StateSegment[] = [];
       for (const sample of histories[laneIdx]) {
         const value = sample.data[signal.signalName]?.sensorReading;
@@ -318,15 +440,12 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
         if (last?.value === value) continue;
         if (last) last.endMs = sample.timestamp;
         const name = names?.[value] ?? String(value);
-        segments.push({ value, name, color: stateColor(name, value), startMs: sample.timestamp, endMs: sliderMax });
+        segments.push({ value, name, color: stateColor(colors, value), startMs: sample.timestamp, endMs: sliderMax });
       }
       const visible = segments.filter((seg) => seg.endMs > sliderMin && seg.startMs < sliderMax);
       return visible.length > 0 ? [{ ...lane, segments: visible }] : [];
     });
   }, [lane0History, lane1History, laneSignals, hasData, durationMs, sliderMin, sliderMax]);
-
-  const pctOf = (timeMs: number) =>
-    durationMs > 0 ? Math.max(0, Math.min(100, ((timeMs - sliderMin) / durationMs) * 100)) : 0;
 
   const checkpointPercents = useMemo(() => {
     if (!hasData || durationMs <= 0) return [];
@@ -910,27 +1029,9 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
           )}
         </div>
 
-        {stateBands.map((band) => (
-          <div key={band.label} className="relative h-2 mt-1 rounded-sm bg-[var(--color-border-subtle)]">
-            <span
-              className="tl-muted absolute -left-9 -top-[3px] w-8 text-right text-[10px] font-mono leading-none"
-              title={band.title}
-            >
-              {band.label}
-            </span>
-            {band.segments.map((seg) => {
-              const left = pctOf(seg.startMs);
-              return (
-                <div
-                  key={`${band.label}-${seg.startMs}`}
-                  className="absolute inset-y-0"
-                  style={{ left: `${left}%`, width: `${Math.max(0.3, pctOf(seg.endMs) - left)}%`, background: seg.color }}
-                  title={`${band.title}: ${seg.name} (${seg.value}), ${formatClock(seg.startMs)} to ${formatClock(seg.endMs)}`}
-                />
-              );
-            })}
-          </div>
-        ))}
+        {stateBands.length > 0 && (
+          <StateBands bands={stateBands} startMs={sliderMin} durationMs={durationMs} />
+        )}
 
         {tickMarks.length > 0 && (
           <div className="tl-muted mt-1 flex items-center justify-between text-[10px] font-mono tracking-normal">
