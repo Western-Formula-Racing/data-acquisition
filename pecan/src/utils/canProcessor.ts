@@ -294,7 +294,7 @@ export function setActiveDbcText(text: string): void {
 
 let cachedDbcForLookups: string | null = null;
 const valueDefsCache = new Map<string, Record<number, string> | null>();
-const signalAxisDefCache = new Map<string, { min?: number; max?: number; unit?: string } | null>();
+const signalAxisDefCache = new Map<string, SignalAxisDef | null>();
 
 function ensureDbcLookupCachesFresh(): void {
   if (cachedDbcForLookups !== dbcFile) {
@@ -332,7 +332,18 @@ export function getValueDefs(signalName: string): Record<number, string> | null 
   return result;
 }
 
-export function getSignalAxisDef(signalName: string): { min?: number; max?: number; unit?: string } | null {
+export interface SignalAxisDef {
+  min?: number;
+  max?: number;
+  unit?: string;
+  /** Bits in the frame, and how raw bits become a value; missing if the line can't be read. */
+  length?: number;
+  signed?: boolean;
+  factor?: number;
+  offset?: number;
+}
+
+export function getSignalAxisDef(signalName: string): SignalAxisDef | null {
   ensureDbcLookupCachesFresh();
   if (signalAxisDefCache.has(signalName)) {
     return signalAxisDefCache.get(signalName)!;
@@ -348,11 +359,23 @@ export function getSignalAxisDef(signalName: string): { min?: number; max?: numb
 
   const min = Number(match[1]);
   const max = Number(match[2]);
-  const result = {
+  const result: SignalAxisDef = {
     min: Number.isFinite(min) ? min : undefined,
     max: Number.isFinite(max) ? max : undefined,
     unit: match[3] || undefined,
   };
+  // start|length@order sign (factor,offset)
+  const layout = match[0].match(/:\s*\d+\|(\d+)@[01]([+-])\s*\(([^,]+),([^)]+)\)/);
+  if (layout) {
+    const factor = Number(layout[3]);
+    const offset = Number(layout[4]);
+    if (Number.isFinite(factor) && Number.isFinite(offset)) {
+      result.length = Number(layout[1]);
+      result.signed = layout[2] === "-";
+      result.factor = factor;
+      result.offset = offset;
+    }
+  }
   signalAxisDefCache.set(signalName, result);
   return result;
 }

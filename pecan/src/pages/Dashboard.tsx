@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from "react";
 import { useSearchParams } from "react-router";
 import DataCard from "../components/DataCard";
 import DataRow from "../components/DataRow";
@@ -15,14 +15,50 @@ import TourGuide from "../components/TourGuide";
 import { isViewerOnly } from "../lib/baseStation";
 import type { TourStep } from "../components/TourGuide";
 import { useRemoteConfig } from "../lib/useRemoteConfig";
-import { HelpCircle, ArrowDownAZ, ArrowUpZA, Tag, ArrowDown01, ArrowUp10, LayoutList, LayoutGrid } from "lucide-react";
+import { HelpCircle, ArrowDownAZ, ArrowUpZA, Tag, ArrowDown01, ArrowUp10, LayoutList, LayoutGrid, Search, X } from "lucide-react";
 import TimelineBar from "../components/TimelineBar";
 import { useTimeline } from "../context/TimelineContext";
 import type { ReplayPlotLayout } from "../types/replay";
+import type { PlotScale } from "../lib/plotScale";
+
+const Trace = lazy(() => import("./Trace"));
 
 interface Plot {
   id: string;
   signals: PlotSignal[];
+  /** How this plot's y axes are scaled; Settings decides when it isn't set. */
+  scale?: PlotScale;
+}
+
+type DashTab = "messages" | "plots" | "trace";
+const DASH_TABS: Array<{ id: DashTab; label: string; title: string }> = [
+  { id: "messages", label: "Messages", title: "The latest value of every CAN message" },
+  { id: "plots", label: "Plots", title: "Signals over time" },
+  { id: "trace", label: "Trace", title: "Every raw CAN frame as it arrives" },
+];
+const isDashTab = (value: string | null): value is DashTab => DASH_TABS.some((t) => t.id === value);
+const DASH_TAB_KEY = "dash:tab";
+
+/** Plot heights, in pixels, and how many plots fit across a wide screen. */
+const PLOT_HEIGHTS = { S: 150, M: 230, L: 340 } as const;
+type PlotHeight = keyof typeof PLOT_HEIGHTS;
+const PLOT_COLUMN_CLASSES: Record<number, string> = {
+  1: "grid-cols-1",
+  2: "grid-cols-1 lg:grid-cols-2",
+  3: "grid-cols-1 md:grid-cols-2 xl:grid-cols-3",
+};
+const PLOT_LAYOUT_KEY = "dash:plot-layout";
+
+function loadPlotLayout(): { columns: number; height: PlotHeight } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PLOT_LAYOUT_KEY) ?? "{}");
+    return {
+      columns: [1, 2, 3].includes(raw.columns) ? raw.columns : 2,
+      height: raw.height in PLOT_HEIGHTS ? raw.height : "M",
+    };
+  } catch {
+    return { columns: 2, height: "M" };
+  }
 }
 
 function nextPlotCounter(plots: Plot[]): number {
@@ -65,18 +101,52 @@ const TOUR_STEPS: TourStep[] = [
     waitForInteraction: true
   },
   {
-    targetId: "dash-plot-sidebar",
-    title: "Plot Area",
-    content: "Your active time-series plot has appeared here! You can add more signals to it or close it.",
-    position: "left"
+    targetId: "dash-tab-plots",
+    title: "Plots",
+    content: "Your plot is in the Plots tab. A plot can hold several signals, and each kind gets its own scale.",
+    position: "bottom"
   }
 ];
 
 function Dashboard() {
   // Sorting and View State
   // =====================================================================
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const highlightMsgID = searchParams.get("msgID");
+
+  // The tab is in the URL, so a reload or a shared link opens the same one.
+  const tabParam = searchParams.get("tab");
+  const tab: DashTab = isDashTab(tabParam)
+    ? tabParam
+    : highlightMsgID
+      ? "messages"
+      : (() => {
+          const saved = localStorage.getItem(DASH_TAB_KEY);
+          return isDashTab(saved) ? saved : "messages";
+        })();
+  const selectTab = useCallback((next: DashTab) => {
+    localStorage.setItem(DASH_TAB_KEY, next);
+    setSearchParams((prev) => {
+      const params = new URLSearchParams(prev);
+      params.set("tab", next);
+      if (next !== "trace") params.delete("filter");
+      return params;
+      // Without flushSync the router applies this as a transition, which live data keeps
+      // interrupting: the tab took up to 10 s to change while the car was sending.
+    }, { replace: true, flushSync: true });
+  }, [setSearchParams]);
+
+  const [messageFilter, setMessageFilter] = useState("");
+  const [plotLayout, setPlotLayout] = useState(loadPlotLayout);
+  useEffect(() => {
+    localStorage.setItem(PLOT_LAYOUT_KEY, JSON.stringify(plotLayout));
+  }, [plotLayout]);
+  const [plotToast, setPlotToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (!plotToast) return;
+    const timer = setTimeout(() => setPlotToast(null), 4000);
+    return () => clearTimeout(timer);
+  }, [plotToast]);
   const shouldExpand = searchParams.get("expand") === "true";
 
   const [sortingMethod, setSortingMethod] = useState("name");
@@ -87,12 +157,6 @@ function Dashboard() {
 
   const [tourOpen, setTourOpen] = useState(false);
   const [currentTourStep, setCurrentTourStep] = useState(0);
-  // On a phone an open panel takes half the screen, even with nothing to plot yet.
-  const [plotPanelOpen, setPlotPanelOpen] = useState(() => !isViewerOnly());
-  const setPplotPanelOpen = setPlotPanelOpen;
-  const [desktopPanelOpen, setDesktopPanelOpen] = useState(() =>
-    localStorage.getItem("dash:desktopPanelOpen") !== "false"
-  );
   const [showPerfOverlay, setShowPerfOverlay] = useState(() =>
     localStorage.getItem("perf-overlay-enabled") === "true"
   );
@@ -393,7 +457,14 @@ function Dashboard() {
 
   // Sorts the filtered messages
   const filteredMsgs = useMemo(() => {
-    const base = [...canMessagesArray];
+    const query = messageFilter.trim().toLowerCase();
+    const base = query
+      ? canMessagesArray.filter(([canId, sample]) => {
+          if (sample.messageName.toLowerCase().includes(query) || canId.toLowerCase().includes(query)) return true;
+          const numeric = Number(canId);
+          return Number.isFinite(numeric) && numeric.toString(16).includes(query.replace(/^0x/, ""));
+        })
+      : [...canMessagesArray];
     switch (sortingMethod) {
       case "name": {
         if (sortingFilter.current.name == 0) {
@@ -430,7 +501,7 @@ function Dashboard() {
       default:
         return base;
     }
-  }, [canMessagesArray, sortingMethod, tickUpdate]);
+  }, [canMessagesArray, sortingMethod, tickUpdate, messageFilter]);
 
   // View Mode & Tutorial Logic
   // =====================================================================
@@ -456,10 +527,6 @@ function Dashboard() {
   useEffect(() => {
     localStorage.setItem("dash:viewMode", viewMode);
   }, [viewMode]);
-
-  useEffect(() => {
-    localStorage.setItem("dash:desktopPanelOpen", String(desktopPanelOpen));
-  }, [desktopPanelOpen]);
 
   const handleCloseTour = () => {
     setTourOpen(false);
@@ -509,8 +576,7 @@ function Dashboard() {
         signals: [signalInfo],
       },
     ]);
-    // On a phone the panel may be closed, which would leave the new plot out of sight.
-    setPlotPanelOpen(true);
+    if (tab !== "plots") setPlotToast(`${signalInfo.signalName} is in a new plot`);
 
     // Advance tour if waiting for new plot creation
     if (tourOpen && currentTourStep === 3) {
@@ -527,6 +593,7 @@ function Dashboard() {
       unit: string;
     }
   ) => {
+    if (tab !== "plots") setPlotToast(`${signalInfo.signalName} is in plot ${plotId}`);
     setPlots((prevPlots) =>
       prevPlots.map((plot) => {
         if (plot.id === plotId) {
@@ -572,6 +639,10 @@ function Dashboard() {
     setPlots((prevPlots) => prevPlots.filter((plot) => plot.id !== plotId));
   };
 
+  const handlePlotScale = (plotId: string, scale: PlotScale) => {
+    setPlots((prevPlots) => prevPlots.map((plot) => (plot.id === plotId ? { ...plot, scale } : plot)));
+  };
+
   // Trace Panel State
   // =====================================================================
   const [tracePanelFilter, setTracePanelFilter] = useState<string | null>(null);
@@ -598,8 +669,11 @@ function Dashboard() {
     };
   }, [filteredMsgs]);
 
+  const plotRefreshMs = plots.length <= 2 ? 100 : plots.length <= 6 ? 200 : 300;
+  const sortLabel = sortingMethod === "category" ? "Category" : sortingMethod === "id" ? "ID" : "Name";
+
   return (
-    <div className="flex flex-col md:grid md:grid-cols-3 gap-0 w-100 h-full">
+    <div className="flex flex-col h-full min-h-0">
       {/* Tour Guide Overlay */}
       <TourGuide
         steps={TOUR_STEPS}
@@ -609,92 +683,111 @@ function Dashboard() {
         onStepChange={setCurrentTourStep}
       />
 
-      {/* Data display section */}
-      <div className={`relative flex flex-col md:h-full overflow-hidden pb-12 md:pb-0 ${plotPanelOpen ? 'h-[50vh]' : 'flex-1'} ${desktopPanelOpen ? 'md:col-span-2' : 'md:col-span-3'}`}>
-        <div className="flex-1 p-4 pb-16 overflow-y-auto">
-          <TimelineBar plotLayouts={replayPlotLayoutsForExport} />
+      <div className="px-3 md:px-4 pt-3 shrink-0">
+        <TimelineBar plotLayouts={replayPlotLayoutsForExport} />
+      </div>
 
-          {/* Data filter / view selection menu */}
-          <div className="bg-data-module-bg w-full h-[60px] md:h-[100px] grid grid-cols-4 gap-1 rounded-md mb-[15px]">
-            {/* Data category filters */}
-            <div className="col-span-3">{/* WIP */}</div>
+      <div role="tablist" aria-label="Dashboard views" className="dash-tabs shrink-0 px-3 md:px-4">
+        {DASH_TABS.map((t) => (
+          <button
+            key={t.id}
+            id={`dash-tab-${t.id}`}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.id}
+            className={`dash-tab ${tab === t.id ? "dash-tab-active" : ""}`}
+            onClick={() => selectTab(t.id)}
+            title={t.title}
+          >
+            {t.label}
+            {t.id === "plots" && plots.length > 0 && <span className="dash-tab-count">{plots.length}</span>}
+          </button>
+        ))}
+      </div>
 
-            {/* View selection options */}
-            <div className="col-span-1 flex items-center justify-end gap-1 p-3">
-              <div className="flex flex-row items-center gap-1">
-                {/* Filter button and dropdown  */}
+      <div className="flex-1 min-h-0 relative">
+        {tab === "messages" && (
+          <div className="h-full overflow-y-auto px-3 md:px-4 pt-3 pb-16">
+            {/* Filter, sort and view */}
+            <div className="flex items-center gap-2 mb-3">
+              <label className="dash-filter flex-1 max-w-md">
+                <Search size={14} className="shrink-0 opacity-60" />
+                <input
+                  type="search"
+                  value={messageFilter}
+                  onChange={(e) => setMessageFilter(e.target.value)}
+                  placeholder="Filter messages: name or ID"
+                  aria-label="Filter messages"
+                  className="flex-1 min-w-0 bg-transparent outline-none"
+                />
+                {messageFilter && (
+                  <button type="button" className="plot-icon-btn plot-icon-btn-sm" onClick={() => setMessageFilter("")} aria-label="Clear the filter">
+                    <X size={12} />
+                  </button>
+                )}
+              </label>
+              <span className="tl-muted text-xs hidden sm:inline">
+                {filteredMsgs.length} of {canMessagesArray.length}
+              </span>
+              <div className="ml-auto flex items-center gap-1">
                 <div id="dash-sort-btn" className="relative">
                   <button
+                    type="button"
                     onClick={() => setSortMenuOpen((o) => !o)}
-                    className="w-[50px] h-[50px] p-[10px] !rounded-lg flex justify-center items-center cursor-pointer hover:bg-data-textbox-bg/50 transition-colors text-[var(--color-text-secondary)]"
+                    className="tl-btn"
+                    aria-expanded={sortMenuOpen}
+                    title="Sort the messages"
                   >
                     {currentSortIcon}
+                    <span className="hidden sm:inline">{sortLabel}</span>
                   </button>
                   {sortMenuOpen && (
-                    <div className="flex flex-col block fixed top-30 z-100 rounded-md bg-dropdown-menu-bg w-30 h-20 text-center text-white">
-                      <span className="font-bold">Sort By</span>
-                      <div className="bg-dropdown-menu-secondary flex flex-col space-between w-full h-full rounded-b-md">
+                    <div className="tl-menu absolute right-0 top-full mt-1 z-40 w-36">
+                      {([["name", "Name"], ["category", "Category"], ["id", "ID"]] as const).map(([method, label]) => (
                         <button
+                          key={method}
+                          type="button"
+                          className={`tl-menu-item ${sortingMethod === method ? "font-bold" : ""}`}
                           onClick={() => {
-                            setSortingMethod("name");
+                            setSortingMethod(method);
                             setTickUpdate(Date.now());
                           }}
-                          className={`${sortingMethod == "name" ? "font-bold" : "font-regular"
-                            }`}
                         >
-                          Name
+                          {label}
+                          {sortingMethod === method && <small>Click again to reverse</small>}
                         </button>
-                        <button
-                          onClick={() => {
-                            setSortingMethod("category");
-                            setTickUpdate(Date.now());
-                          }}
-                          className={`${sortingMethod == "category"
-                            ? "font-bold"
-                            : "font-regular"
-                            }`}
-                        >
-                          Category
-                        </button>
-                        <button
-                          onClick={() => {
-                            setSortingMethod("id");
-                            setTickUpdate(Date.now());
-                          }}
-                          className={`${sortingMethod == "id" ? "font-bold" : "font-regular"
-                            }`}
-                        >
-                          ID
-                        </button>
-                      </div>
+                      ))}
                     </div>
                   )}
                 </div>
 
-                {/* Hide view toggle buttons on mobile, only show list view */}
-                <div id="dash-view-toggle" className="hidden md:flex">
+                {/* Cards need room; a phone always gets the list */}
+                <div id="dash-view-toggle" className="hidden md:flex gap-1">
                   <button
+                    type="button"
                     onClick={() => setViewMode("list")}
-                    className={`w-[50px] h-[50px] p-[10px] !rounded-lg flex justify-center items-center cursor-pointer transition-colors ${viewMode === "list" ? "bg-data-textbox-bg text-[var(--color-text-primary)]" : "hover:bg-data-textbox-bg/50 text-[var(--color-text-secondary)]"}`}
+                    className={`tl-btn tl-btn-icon ${viewMode === "list" ? "tl-btn-selected" : ""}`}
                     aria-pressed={viewMode === "list"}
+                    title="List"
                   >
-                    <LayoutList size={20} />
+                    <LayoutList size={16} />
                   </button>
                   <button
+                    type="button"
                     onClick={() => setViewMode("cards")}
-                    className={`w-[50px] h-[50px] p-[10px] !rounded-lg flex justify-center items-center cursor-pointer transition-colors ${viewMode === "cards" ? "bg-data-textbox-bg text-[var(--color-text-primary)]" : "hover:bg-data-textbox-bg/50 text-[var(--color-text-secondary)]"}`}
+                    className={`tl-btn tl-btn-icon ${viewMode === "cards" ? "tl-btn-selected" : ""}`}
                     aria-pressed={viewMode === "cards"}
+                    title="Cards"
                   >
-                    <LayoutGrid size={20} />
+                    <LayoutGrid size={16} />
                   </button>
                 </div>
 
-                {/* Dashboard tour start button */}
                 <button
                   id="dash-tour-start"
                   type="button"
                   onClick={handleStartTour}
-                  className="ml-1 w-8 h-8 rounded-full border border-blue-500/60 bg-blue-500/10 text-blue-200 flex items-center justify-center hover:bg-blue-500/20 transition-colors"
+                  className="tl-btn tl-btn-icon"
                   title="Start dashboard tour"
                   aria-label="Start dashboard tour"
                 >
@@ -702,14 +795,97 @@ function Dashboard() {
                 </button>
               </div>
             </div>
-          </div>
 
-          <div id="dash-data-list">
-            {/* Force list view on mobile, respect viewMode on desktop */}
-            {viewMode === "cards" ? (
-              <div className="block">
-                <div className="columns-2 gap-4">
-                  {filteredMsgs.map(([canId, sample]) => {
+            <div id="dash-data-list">
+              {/* Force list view on mobile, respect viewMode on desktop */}
+              {viewMode === "cards" ? (
+                <div className="block">
+                  <div className="columns-2 gap-4">
+                    {filteredMsgs.map(([canId, sample]) => {
+                      const isUnknown = sample.messageName.startsWith("Unknown_CAN_");
+                      const data = Object.entries(sample.data).map(
+                        ([key, value]) => ({
+                          [key]: `${value.sensorReading} ${value.unit}`,
+                        })
+                      );
+
+                      return (
+                        <div key={canId} className="mb-4 avoid-break">
+                          <DataCard
+                            key={canId}
+                            msgID={canId}
+                            name={sample.messageName}
+                            data={
+                              data.length > 0
+                                ? data
+                                : [
+                                  {
+                                    "No Data": isUnknown ? "not defined in DBC" : "Waiting for messages...",
+                                  },
+                                ]
+                            }
+                            lastUpdated={sample.timestamp}
+                            rawData={sample.rawData}
+                            onSignalClick={handleSignalClick}
+                            onTraceClick={handleTraceClick}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                // List view box
+                <div className="w-100 h-fit rounded-sm bg-sidebar">
+                  {/* Header - responsive to match DataRow */}
+                  <div className="w-100 h-[40px] rounded-t-sm grid grid-cols-10 md:grid-cols-12 bg-data-module-bg text-white font-semibold text-sm shadow-md">
+                    {/* Message ID column */}
+                    <div className="col-span-2 md:col-span-1 flex justify-left items-center ps-3">
+                      <button
+                        onClick={() => {
+                          setSortingMethod("id");
+                          setTickUpdate(Date.now());
+                        }}
+                      >
+                        Msg ID
+                      </button>
+                    </div>
+                    {/* Message name column */}
+                    <div className="col-span-4 flex justify-left items-center px-3">
+                      <button
+                        onClick={() => {
+                          setSortingMethod("name");
+                          setTickUpdate(Date.now());
+                        }}
+                      >
+                        Message Name
+                      </button>
+                    </div>
+                    {/* Category column */}
+                    <div className="col-span-2 rounded-t-sm bg-data-textbox-bg flex justify-left items-center px-3">
+                      <button
+                        onClick={() => {
+                          setSortingMethod("category");
+                          setTickUpdate(Date.now());
+                        }}
+                      >
+                        <span className="md:hidden">Cat</span>
+                        <span className="hidden md:inline">Category</span>
+                      </button>
+                    </div>
+                    {/* Data column - hidden on mobile */}
+                    <div className="hidden md:flex col-span-3 justify-left items-center px-3">
+                      Data
+                    </div>
+                    {/* Time column */}
+                    <div className="col-span-2 flex justify-left items-center ps-3">
+                      Freq
+                    </div>
+                  </div>
+
+                  {/* Rows */}
+
+                  {filteredMsgs.map(([canId, sample], i) => {
                     const isUnknown = sample.messageName.startsWith("Unknown_CAN_");
                     const data = Object.entries(sample.data).map(
                       ([key, value]) => ({
@@ -717,225 +893,164 @@ function Dashboard() {
                       })
                     );
 
+                    // Check if THIS row is the target
+                    const isTarget = i === tourTargetIndex;
+
                     return (
-                      <div key={canId} className="mb-4 avoid-break">
-                        <DataCard
-                          key={canId}
-                          msgID={canId}
-                          name={sample.messageName}
-                          data={
-                            data.length > 0
-                              ? data
-                              : [
-                                {
-                                  "No Data": isUnknown ? "not defined in DBC" : "Waiting for messages...",
-                                },
-                              ]
-                          }
-                          lastUpdated={sample.timestamp}
-                          rawData={sample.rawData}
-                          onSignalClick={handleSignalClick}
-                          onTraceClick={handleTraceClick}
-                        />
-                      </div>
+                      <DataRow
+                        key={canId}
+                        msgID={canId}
+                        name={sample.messageName}
+                        data={
+                          data.length > 0
+                            ? data
+                            : [
+                              {
+                                "No Data": isUnknown ? "not defined in DBC" : "Waiting for messages...",
+                              },
+                            ]
+                        }
+                        lastUpdated={sample.timestamp}
+                        rawData={sample.rawData}
+                        index={i}
+                        onSignalClick={handleSignalClick}
+                        onTraceClick={handleTraceClick}
+                        isTourRow={tourOpen && isTarget}
+                        tourSignal={tourSignalName}
+                        initialOpen={(tourOpen && isTarget) || (shouldExpand && canId === highlightMsgID)}
+                        isHighlighted={canId === highlightMsgID}
+                      />
                     );
                   })}
                 </div>
+              )}
+            </div>
+
+          </div>
+        )}
+
+        {tab === "plots" && (
+          <div className="h-full overflow-y-auto px-3 md:px-4 pt-3 pb-16">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mb-2">
+              <SignalSearchBox
+                className="flex-1 min-w-[14rem] max-w-md"
+                label="a new plot"
+                placeholder="Plot a signal: name, message or CAN ID"
+                signals={dbcSignals}
+                onPick={(s) => handleNewPlot({ msgID: s.msgID, signalName: s.signalName, messageName: s.messageName, unit: s.unit })}
+              />
+              <label className="tl-text flex items-center gap-1.5 text-xs">
+                Last
+                <input
+                  type="number"
+                  min="1"
+                  max="120"
+                  defaultValue={plotTimeWindow / 1000}
+                  key={plotTimeWindow}
+                  onBlur={(e) => {
+                    const seconds = Math.max(1, Math.min(120, Number(e.target.value) || 1));
+                    e.target.value = String(seconds);
+                    setPlotTimeWindow(seconds * 1000);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                  }}
+                  className="tl-select w-14"
+                  aria-label="Seconds shown"
+                />
+                s
+              </label>
+              <div className="flex items-center gap-1" role="group" aria-label="Plots across">
+                <span className="tl-muted text-xs hidden sm:inline">Across</span>
+                {[1, 2, 3].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={`tl-btn tl-btn-icon ${plotLayout.columns === n ? "tl-btn-selected" : ""}`}
+                    aria-pressed={plotLayout.columns === n}
+                    onClick={() => setPlotLayout((l) => ({ ...l, columns: n }))}
+                    title={n === 1 ? "One plot across" : `Up to ${n} plots across on a wide screen`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1" role="group" aria-label="Plot height">
+                <span className="tl-muted text-xs hidden sm:inline">Height</span>
+                {(Object.keys(PLOT_HEIGHTS) as PlotHeight[]).map((h) => (
+                  <button
+                    key={h}
+                    type="button"
+                    className={`tl-btn tl-btn-icon ${plotLayout.height === h ? "tl-btn-selected" : ""}`}
+                    aria-pressed={plotLayout.height === h}
+                    onClick={() => setPlotLayout((l) => ({ ...l, height: h }))}
+                    title={`${PLOT_HEIGHTS[h]} px tall`}
+                  >
+                    {h}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {plotTimeWindow > 30000 && (
+              <p className="text-amber-400 text-xs mb-2">Over 30 s, points are averaged into 100 ms steps.</p>
+            )}
+
+            {plots.length === 0 ? (
+              <div className="tl-muted text-center mt-12 px-4 text-sm">
+                <p className="tl-text mb-1">No plots yet</p>
+                <p>Search for a signal above, or click a signal in Messages.</p>
+                <p className="mt-1">Add more signals to a plot with its + button. Each kind of signal gets its own scale.</p>
               </div>
             ) : (
-              // List view box
-              <div className="w-100 h-fit rounded-sm bg-sidebar">
-                {/* Header - responsive to match DataRow */}
-                <div className="w-100 h-[40px] rounded-t-sm grid grid-cols-10 md:grid-cols-12 bg-data-module-bg text-white font-semibold text-sm shadow-md">
-                  {/* Message ID column */}
-                  <div className="col-span-2 md:col-span-1 flex justify-left items-center ps-3">
-                    <button
-                      onClick={() => {
-                        setSortingMethod("id");
-                        setTickUpdate(Date.now());
-                      }}
-                    >
-                      Msg ID
-                    </button>
-                  </div>
-                  {/* Message name column */}
-                  <div className="col-span-4 flex justify-left items-center px-3">
-                    <button
-                      onClick={() => {
-                        setSortingMethod("name");
-                        setTickUpdate(Date.now());
-                      }}
-                    >
-                      Message Name
-                    </button>
-                  </div>
-                  {/* Category column */}
-                  <div className="col-span-2 rounded-t-sm bg-data-textbox-bg flex justify-left items-center px-3">
-                    <button
-                      onClick={() => {
-                        setSortingMethod("category");
-                        setTickUpdate(Date.now());
-                      }}
-                    >
-                      <span className="md:hidden">Cat</span>
-                      <span className="hidden md:inline">Category</span>
-                    </button>
-                  </div>
-                  {/* Data column - hidden on mobile */}
-                  <div className="hidden md:flex col-span-3 justify-left items-center px-3">
-                    Data
-                  </div>
-                  {/* Time column */}
-                  <div className="col-span-2 flex justify-left items-center ps-3">
-                    Freq
-                  </div>
-                </div>
-
-                {/* Rows */}
-
-                {filteredMsgs.map(([canId, sample], i) => {
-                  const isUnknown = sample.messageName.startsWith("Unknown_CAN_");
-                  const data = Object.entries(sample.data).map(
-                    ([key, value]) => ({
-                      [key]: `${value.sensorReading} ${value.unit}`,
-                    })
-                  );
-
-                  // Check if THIS row is the target
-                  const isTarget = i === tourTargetIndex;
-
-                  return (
-                    <DataRow
-                      key={canId}
-                      msgID={canId}
-                      name={sample.messageName}
-                      data={
-                        data.length > 0
-                          ? data
-                          : [
-                            {
-                              "No Data": isUnknown ? "not defined in DBC" : "Waiting for messages...",
-                            },
-                          ]
-                      }
-                      lastUpdated={sample.timestamp}
-                      rawData={sample.rawData}
-                      index={i}
-                      onSignalClick={handleSignalClick}
-                      onTraceClick={handleTraceClick}
-                      isTourRow={tourOpen && isTarget}
-                      tourSignal={tourSignalName}
-                      initialOpen={(tourOpen && isTarget) || (shouldExpand && canId === highlightMsgID)}
-                      isHighlighted={canId === highlightMsgID}
-                    />
-                  );
-                })}
+              <div className={`grid gap-2 ${PLOT_COLUMN_CLASSES[plotLayout.columns]}`}>
+                {plots.map((plot) => (
+                  <PlotManager
+                    key={plot.id}
+                    plotId={plot.id}
+                    signals={plot.signals}
+                    timeWindowMs={plotTimeWindow}
+                    cursorTimeMs={selectedTimeMs}
+                    isLive={timelineMode === "live"}
+                    onRemoveSignal={(msgID, signalName) =>
+                      handleRemoveSignalFromPlot(plot.id, msgID, signalName)
+                    }
+                    onClosePlot={() => handleClosePlot(plot.id)}
+                    onAddSignal={(s) => handleAddToPlot(plot.id, s)}
+                    dbcSignals={dbcSignals}
+                    scale={plot.scale}
+                    onScaleChange={(scale) => handlePlotScale(plot.id, scale)}
+                    heightPx={PLOT_HEIGHTS[plotLayout.height]}
+                    refreshMs={plotRefreshMs}
+                  />
+                ))}
               </div>
             )}
           </div>
-        </div>
-      </div>
+        )}
 
-      {/* Graph display section - collapsible on mobile and desktop */}
-      <div
-        id="dash-plot-sidebar"
-        className={`md:col-span-1 bg-sidebar overflow-hidden flex flex-col transition-all duration-300 ${plotPanelOpen
-          ? 'flex-1 md:h-full p-4'
-          : `fixed ${showPerfOverlay ? 'bottom-8' : 'bottom-0'} left-0 right-0 h-12 z-20 md:relative md:h-full md:p-4`
-          } ${desktopPanelOpen ? '' : 'md:hidden'}`}
-      >
-        {/* Desktop collapse button - hidden on mobile */}
-        <button
-          className="hidden md:flex items-center justify-between w-full text-white font-semibold px-3 py-2 bg-data-module-bg rounded-md mb-2 hover:bg-data-textbox-bg/50 transition-colors"
-          onClick={() => setDesktopPanelOpen(false)}
-          title="Collapse plot panel"
-        >
-          <span>📊 Plots ({plots.length})</span>
-          <span className="text-base text-slate-400">▶</span>
-        </button>
-
-        {/* Collapsible header - shows on mobile only */}
-        <button
-          className={`md:hidden flex items-center justify-between w-full text-white font-semibold p-3 bg-data-module-bg ${plotPanelOpen ? 'rounded-md mb-2' : 'border-t border-white/10'
-            }`}
-          onClick={() => setPplotPanelOpen(!plotPanelOpen)}
-        >
-          <span>📊 Plots ({plots.length})</span>
-          <span className="text-lg">{plotPanelOpen ? '▼' : '▲'}</span>
-        </button>
-
-        <div className={`flex-1 overflow-y-auto ${plotPanelOpen ? '' : 'hidden md:block'}`}>
-          <div className="bg-data-module-bg rounded-md p-3 mb-3 space-y-2">
-            <SignalSearchBox
-              label="a new plot"
-              placeholder="Plot a signal: name, message or CAN ID"
-              signals={dbcSignals}
-              onPick={(s) => handleNewPlot({ msgID: s.msgID, signalName: s.signalName, messageName: s.messageName, unit: s.unit })}
-            />
-            <label className="flex items-center gap-2 text-gray-300 text-sm">
-              Show the last
-              <input
-                type="number"
-                min="1"
-                max="120"
-                defaultValue={plotTimeWindow / 1000}
-                key={plotTimeWindow}
-                onBlur={(e) => {
-                  const seconds = Math.max(1, Math.min(120, Number(e.target.value) || 1));
-                  e.target.value = String(seconds);
-                  setPlotTimeWindow(seconds * 1000);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                }}
-                className="w-16 bg-data-textbox-bg text-white rounded px-2 py-1 text-sm"
-              />
-              seconds
-            </label>
-            {plotTimeWindow > 30000 && (
-              <p className="text-yellow-400 text-xs">Over 30 s, points are averaged into 100 ms steps.</p>
-            )}
+        {tab === "trace" && (
+          <div className="h-full pb-8">
+            <Suspense fallback={null}>
+              <Trace embedded />
+            </Suspense>
           </div>
-
-          {/* Plots */}
-          {plots.length === 0 ? (
-            <div className="text-center text-gray-500 mt-8 px-4">
-              <p className="mb-2">No plots yet</p>
-              <p className="text-sm">
-                Search for a signal above, or open a message on the left and click one of its signals.
-              </p>
-            </div>
-          ) : (
-            plots.map((plot) => (
-              <PlotManager
-                key={plot.id}
-                plotId={plot.id}
-                signals={plot.signals}
-                timeWindowMs={plotTimeWindow}
-                cursorTimeMs={selectedTimeMs}
-                isLive={timelineMode === "live"}
-                onRemoveSignal={(msgID, signalName) =>
-                  handleRemoveSignalFromPlot(plot.id, msgID, signalName)
-                }
-                onClosePlot={() => handleClosePlot(plot.id)}
-                onAddSignal={(s) => handleAddToPlot(plot.id, s)}
-                dbcSignals={dbcSignals}
-              />
-            ))
-          )}
-        </div>
+        )}
       </div>
 
-      {/* Desktop reopen tab - only shown when panel is collapsed */}
-      {!desktopPanelOpen && (
-        <button
-          onClick={() => setDesktopPanelOpen(true)}
-          className="hidden md:flex fixed right-0 top-1/2 -translate-y-1/2 z-30 flex-col items-center gap-1 px-1.5 py-3 bg-sidebar border border-white/10 border-r-0 rounded-l-md text-slate-400 hover:text-white hover:bg-data-module-bg transition-colors shadow-lg"
-          title="Show plot panel"
-        >
-          <span className="text-base">◀</span>
-          <span className="text-[9px] font-mono tracking-widest uppercase [writing-mode:vertical-rl] rotate-180">Plots</span>
-        </button>
+      {plotToast && (
+        <div className="tl-menu fixed bottom-12 right-4 z-40 flex items-center gap-3 px-3 py-2 text-sm" role="status">
+          <span className="tl-text">{plotToast}</span>
+          <button
+            type="button"
+            className="tl-btn"
+            onClick={() => {
+              setPlotToast(null);
+              selectTab("plots");
+            }}
+          >
+            Show plots
+          </button>
+        </div>
       )}
 
       {/* Trace Panel (mini, filtered) */}

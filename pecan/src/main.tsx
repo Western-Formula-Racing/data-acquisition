@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
-import { RouterProvider } from "react-router";
+// From react-router/dom so navigations can use flushSync.
+import { RouterProvider } from "react-router/dom";
 import { ThemeProvider } from "next-themes";
 import "./index.css";
 import { router } from "./routes";

@@ -1,30 +1,42 @@
 import { useEffect, useRef, useState } from "react";
 import Plotly from "plotly.js-dist-min";
+import { Plus, X } from "lucide-react";
 import { dataStore } from "../lib/DataStore";
 import { createGrafanaDashboard } from "../services/GrafanaService";
 import { useTimeline } from "../context/TimelineContext";
 import { getSignalAxisDef, getValueDefs, type DbcSignalRef } from "../utils/canProcessor";
+import { assignAxes, formatPlotValue, type PlotScale } from "../lib/plotScale";
+import { displayUnit } from "./systemlink/liveHooks";
 import SignalSearchBox from "./SignalSearchBox";
 
+/** Set in Settings: "dynamic" fits plots to their data, anything else uses DBC ranges. */
 const PLOT_AXIS_RANGE_KEY = "pecan:plot-axis-range-source";
 const STATE_OVERLAY_MSG_ID = "0x7D2";
 const STATE_OVERLAY_SIGNAL = "State";
 
-// Standard Nivo colors (or similar palette) to ensure consistency between plot and list
-const PLOT_COLORS = [
-  "#e8c1a0",
-  "#f47560",
-  "#f1e15b",
-  "#e8a838",
-  "#61cdbb",
-  "#97e3d5",
-  "#00bbcc",
-];
+/** Line colours, chosen to stay apart from each other on dark and light backgrounds. */
+const PLOT_COLORS = ["#38bdf8", "#fb923c", "#a3e635", "#e879f9", "#facc15", "#2dd4bf", "#f87171"];
+const colorOf = (index: number) => PLOT_COLORS[index % PLOT_COLORS.length];
+
+// Long enough to tell PRECHARGE_ENABLE from PRECHARGE_OK.
+const TICK_MAX_CHARS = 16;
+const truncate = (s: string) => (s.length > TICK_MAX_CHARS ? s.slice(0, TICK_MAX_CHARS - 1) + "…" : s);
 
 // Returns downsample resolution in ms, or null for no downsampling (raw points).
 function calculateDownsampleResolution(windowMs: number): number | null {
   if (windowMs <= 30000) return null;
   return 100;
+}
+
+/** Plotly refuses to resize a plot that isn't drawn or isn't on screen. */
+function resizePlot(el: HTMLDivElement) {
+  if (!el.isConnected || el.clientWidth === 0 || !el.querySelector(".main-svg")) return;
+  // Typed as void, but it returns a promise that rejects if the plot went away meanwhile.
+  Promise.resolve(Plotly.Plots.resize(el) as unknown).catch(() => {});
+}
+
+function defaultPlotScale(): PlotScale {
+  return localStorage.getItem(PLOT_AXIS_RANGE_KEY) === "dynamic" ? "auto" : "dbc";
 }
 
 export interface PlotSignal {
@@ -45,6 +57,13 @@ interface PlotManagerProps {
   onAddSignal?: (signal: PlotSignal) => void;
   /** Offered when adding a signal to this plot. */
   dbcSignals?: DbcSignalRef[];
+  /** How the y axes are scaled. Without it the plot follows Settings, and remembers a change itself. */
+  scale?: PlotScale;
+  onScaleChange?: (scale: PlotScale) => void;
+  /** The chart's height in pixels, not counting its header. */
+  heightPx?: number;
+  /** How often a live plot redraws, in ms. */
+  refreshMs?: number;
 }
 
 function PlotManager({
@@ -57,55 +76,39 @@ function PlotManager({
   onClosePlot,
   onAddSignal,
   dbcSignals = [],
+  scale: scaleProp,
+  onScaleChange,
+  heightPx = 260,
+  refreshMs = 100,
 }: PlotManagerProps) {
   const plotRef = useRef<HTMLDivElement>(null);
-  const [isInitialized, setIsInitialized] = useState(false);
+  const valueRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const { checkpoints } = useTimeline();
+  const [localScale, setLocalScale] = useState<PlotScale | null>(null);
+  const scale = scaleProp ?? localScale ?? defaultPlotScale();
+  const [adding, setAdding] = useState(false);
 
-  // Initialize the plot
+  // Plotly fits the window on its own, but not a card that changes size.
   useEffect(() => {
-    if (!plotRef.current || isInitialized) return;
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const layout: any = {
-      title: `Plot ${plotId}`,
-      xaxis: {
-        title: "Time (s)",
-        autorange: true,
-      },
-      yaxis: {
-        title: "Value",
-        autorange: true,
-      },
-      margin: { t: 40, r: 20, b: 40, l: 60 },
-      paper_bgcolor: "#0d0c11",
-      plot_bgcolor: "#20202f",
-      font: { color: "#ffffff" },
-      showlegend: false,
+    const el = plotRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => resizePlot(el));
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      Plotly.purge(el);
     };
+  }, []);
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const config: any = {
-      responsive: true,
-      displayModeBar: true,
-      displaylogo: false,
-      modeBarButtonsToRemove: ["lasso2d", "select2d"],
-    };
-
-    Plotly.newPlot(plotRef.current, [], layout, config);
-    setIsInitialized(true);
-  }, [plotId, isInitialized]);
-
-  // Update plot data
   useEffect(() => {
-    if (!plotRef.current || !isInitialized || signals.length === 0) {
-        // Clear plot if no signals
-        if (plotRef.current && isInitialized && signals.length === 0) {
-             Plotly.purge(plotRef.current);
-             setIsInitialized(false); // Reset init state to allow re-creation
-        }
-        return;
-    }
+    const el = plotRef.current;
+    if (!el || signals.length === 0) return;
+
+    const { axisOf, axes } = assignAxes(signals, scale, (name) => ({
+      def: getSignalAxisDef(name),
+      valueNames: getValueDefs(name),
+    }));
+    const units = signals.map((signal) => displayUnit(signal.unit || getSignalAxisDef(signal.signalName)?.unit));
 
     const updatePlot = () => {
       const windowEndMs = isLive ? Date.now() : cursorTimeMs;
@@ -113,12 +116,14 @@ function PlotManager({
       const resolution = calculateDownsampleResolution(timeWindowMs);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const traces: any[] = [];
+      const latest: string[] = signals.map(() => "—");
 
       // Read theme-aware colors from CSS variables
       const styles = getComputedStyle(document.body);
-      const paperBg = styles.getPropertyValue("--color-background").trim() || "#0d0c11";
-      const plotBg = styles.getPropertyValue("--color-data-module-bg").trim() || "#20202f";
-      const fontColor = styles.getPropertyValue("--color-text-primary").trim() || "#ffffff";
+      const paperBg = styles.getPropertyValue("--color-data-module-bg").trim() || "#20202f";
+      const plotBg = styles.getPropertyValue("--color-background").trim() || "#0d0c11";
+      const fontColor = styles.getPropertyValue("--color-text-secondary").trim() || "#cbd5e1";
+      const gridColor = "rgba(148, 163, 184, 0.16)";
 
       const visibleCheckpointLines = checkpoints
         .filter(
@@ -295,126 +300,105 @@ function PlotManager({
         }
 
         if (xData.length > 0) {
-          const valueDefs = getValueDefs(signal.signalName);
-          const traceExtras = valueDefs
-            ? {
-                text: yData.map((v) => valueDefs[v] ?? String(v)),
-                hovertemplate: `%{text}<br>t=%{x:.1f}s<extra>${signal.messageName} - ${signal.signalName}</extra>`,
-              }
-            : {};
-
+          const axisIdx = axisOf[index];
+          const valueDefs = axes[axisIdx].valueNames ?? getValueDefs(signal.signalName);
+          const unit = units[index];
           traces.push({
             x: xData,
             y: yData,
             type: "scatter",
             mode: "lines",
-            name: `${signal.messageName} - ${signal.signalName}`,
-            line: {
-                width: 2,
-                color: PLOT_COLORS[index % PLOT_COLORS.length],
-            },
-            ...traceExtras,
+            name: signal.signalName,
+            yaxis: axisIdx === 0 ? "y" : `y${axisIdx + 1}`,
+            line: { width: 1.5, color: colorOf(index) },
+            ...(valueDefs
+              ? {
+                  text: yData.map((v) => valueDefs[v] ?? String(v)),
+                  hovertemplate: `${signal.signalName}: %{text}<extra></extra>`,
+                }
+              : { hovertemplate: `${signal.signalName}: %{y:.4~g}${unit ? " " + unit : ""}<extra></extra>` }),
           });
+          const last = yData[yData.length - 1];
+          latest[index] = valueDefs?.[last] ?? formatPlotValue(last);
         }
       });
 
-      // Build enum tick labels if there's a single signal with VAL_ definitions
-      const TICK_MAX_CHARS = 10;
-      const truncate = (s: string) => s.length > TICK_MAX_CHARS ? s.slice(0, TICK_MAX_CHARS - 1) + "…" : s;
+      signals.forEach((_, index) => {
+        const span = valueRefs.current[index];
+        if (span && span.textContent !== latest[index]) span.textContent = latest[index];
+      });
 
-      const useDbcRange = localStorage.getItem(PLOT_AXIS_RANGE_KEY) !== "dynamic";
-      let yaxisEnumConfig = {};
-      let leftMargin = 60;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const enumAnnotations: any[] = [];
-
-      if (signals.length === 1) {
-        const axisDef = useDbcRange ? getSignalAxisDef(signals[0].signalName) : null;
-        const valueDefs = useDbcRange ? getValueDefs(signals[0].signalName) : null;
-        if (valueDefs) {
-          const entries = Object.entries(valueDefs).map(([k, v]) => [parseInt(k), v] as [number, string]);
-          entries.sort((a, b) => a[0] - b[0]);
-          yaxisEnumConfig = {
-            tickvals: entries.map(([k]) => k),
-            ticktext: entries.map(([, v]) => truncate(v)),
-            tickmode: "array",
-            range: [axisDef?.min ?? entries[0][0] - 0.5, axisDef?.max ?? entries[entries.length - 1][0] + 0.5],
-          };
-          leftMargin = 82;
-        } else if (useDbcRange && axisDef?.min !== undefined && axisDef?.max !== undefined && axisDef.min < axisDef.max) {
-          yaxisEnumConfig = { range: [axisDef.min, axisDef.max] };
-        }
-      } else if (signals.length > 1 && useDbcRange) {
-        // Multi-signal plot: shade y-axis with each signal's enum labels in legend color.
-        // Stack labels vertically (yshift) on the same column when multiple signals share a y-value.
-        const enumSignals = signals
-          .map((s, idx) => ({ signal: s, color: PLOT_COLORS[idx % PLOT_COLORS.length], defs: getValueDefs(s.signalName) }))
-          .filter((e) => e.defs);
-
-        if (enumSignals.length > 0) {
-          const ROW_PX = 9;
-          const n = enumSignals.length;
-          enumSignals.forEach((entry, idx) => {
-            const yshift = ((n - 1) / 2 - idx) * ROW_PX;
-            Object.entries(entry.defs!).forEach(([k, label]) => {
-              enumAnnotations.push({
-                xref: "paper",
-                yref: "y",
-                x: 0,
-                y: parseInt(k),
-                xshift: -8,
-                yshift,
-                text: truncate(label),
-                showarrow: false,
-                xanchor: "right",
-                yanchor: "middle",
-                font: { size: 9, color: entry.color, family: "monospace" },
-              });
-            });
-          });
-          leftMargin = 82;
-        }
-      }
-
-      if (traces.length > 0 && plotRef.current) {
+      const layout: any = {
+        xaxis: {
+          range: [-(timeWindowMs / 1000), 0],
+          ticksuffix: "s",
+          zeroline: false,
+          gridcolor: gridColor,
+          tickfont: { size: 10 },
+        },
+        margin: { t: 6, r: 10, b: 22, l: 46 },
+        paper_bgcolor: paperBg,
+        plot_bgcolor: plotBg,
+        font: { color: fontColor, size: 10 },
+        showlegend: false,
+        hovermode: "x unified",
+        hoverlabel: { font: { size: 11 } },
+        shapes: [...visibleCheckpointLines, ...stateLines],
+        annotations: [...checkpointAnnotations, ...stateAnnotations],
+      };
+      axes.forEach((axis, i) => {
+        const only = axis.signals.length === 1 ? axis.signals[0] : null;
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const updatedLayout: any = {
-          title: `Plot ${plotId}`,
-          xaxis: {
-            title: "Time (s)",
-            range: [-(timeWindowMs / 1000), 0],
-          },
-          yaxis: {
-            title: signals.length === 1 ? (useDbcRange ? getSignalAxisDef(signals[0].signalName)?.unit : undefined) || signals[0].unit || "Value" : "Value",
-            autorange: !Object.keys(yaxisEnumConfig).length,
-            ...yaxisEnumConfig,
-          },
-          margin: { t: 40, r: 20, b: 40, l: leftMargin },
-          paper_bgcolor: paperBg,
-          plot_bgcolor: plotBg,
-          font: { color: fontColor },
-          showlegend: false,
-          shapes: [...visibleCheckpointLines, ...stateLines],
-          annotations: [...checkpointAnnotations, ...stateAnnotations, ...enumAnnotations],
+        const cfg: any = {
+          zeroline: false,
+          gridcolor: gridColor,
+          showgrid: i === 0,
+          tickfont: { size: 10, color: only !== null && axes.length > 1 ? colorOf(only) : fontColor },
         };
-        
-        Plotly.react(plotRef.current, traces, updatedLayout);
-      }
+        if (axis.range) {
+          const pad = axis.valueNames ? 0 : (axis.range[1] - axis.range[0]) * 0.04;
+          cfg.range = [axis.range[0] - pad, axis.range[1] + pad];
+          cfg.autorange = false;
+        } else {
+          cfg.autorange = true;
+        }
+        if (axis.valueNames) {
+          const entries = Object.entries(axis.valueNames)
+            .map(([k, v]) => [Number(k), v] as [number, string])
+            .sort((a, b) => a[0] - b[0]);
+          cfg.tickmode = "array";
+          cfg.tickvals = entries.map(([k]) => k);
+          cfg.ticktext = entries.map(([, v]) => truncate(v));
+          if (i === 0) layout.margin.l = 104;
+          if (i === 1) layout.margin.r = 104;
+        }
+        if (i > 0) cfg.overlaying = "y";
+        if (i === 1) {
+          cfg.side = "right";
+          if (!axis.valueNames) layout.margin.r = 46;
+        }
+        // Past two axes there is no room for ticks; hovering still gives the values.
+        if (i >= 2) cfg.visible = false;
+        layout[i === 0 ? "yaxis" : `yaxis${i + 1}`] = cfg;
+      });
+
+      // No toolbar: it would cover the top of a short plot. Drag to zoom, double-click to reset.
+      const config: Partial<Plotly.Config> = { responsive: true, displayModeBar: false };
+      void Plotly.react(el, traces, layout, config);
     };
 
     updatePlot();
-
-    if (!isLive) {
-      return;
-    }
-
-    const updateInterval = setInterval(updatePlot, 100);
+    if (!isLive) return;
+    const updateInterval = setInterval(updatePlot, refreshMs);
     return () => clearInterval(updateInterval);
-  }, [signals, timeWindowMs, isInitialized, plotId, cursorTimeMs, isLive, checkpoints]);
+  }, [signals, timeWindowMs, plotId, cursorTimeMs, isLive, checkpoints, scale, refreshMs]);
 
-  const [grafanaStatus, setGrafanaStatus] = useState<
-    "idle" | "loading" | "success" | "error"
-  >("idle");
+  useEffect(() => {
+    if (plotRef.current) resizePlot(plotRef.current);
+  }, [heightPx]);
+
+  const [grafanaStatus, setGrafanaStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
   const [grafanaError, setGrafanaError] = useState("");
 
   const handleOpenInGrafana = async () => {
@@ -431,85 +415,104 @@ function PlotManager({
     }
   };
 
+  const changeScale = () => {
+    const next: PlotScale = scale === "dbc" ? "auto" : "dbc";
+    if (onScaleChange) onScaleChange(next);
+    else setLocalScale(next);
+  };
+
   return (
-    <div className="bg-data-module-bg rounded-md p-3 mb-3">
-      <div className="flex justify-between items-center mb-2">
-        {/* A span, since Bootstrap's heading sizes override Tailwind's. */}
-        <span className="text-white font-semibold">Plot {plotId}</span>
-        <button
-          onClick={onClosePlot}
-          className="text-red-400 hover:text-red-300 px-2 py-1 rounded"
-        >
-          ✕
-        </button>
-      </div>
-
-      {/* Plot container */}
-      <div ref={plotRef} className="w-full h-[300px] rounded" />
-
-      {/* Signal list */}
-      <div className="mt-2 space-y-1">
-        {signals.map((signal, index) => (
-          <div
-            key={`${signal.msgID}-${signal.signalName}`}
-            className="flex justify-between items-center bg-data-textbox-bg px-2 py-1 rounded text-xs text-gray-300"
-          >
-            <div className="flex items-center">
-              <div
-                className="w-3 h-3 rounded-full mr-2 shrink-0"
-                style={{
-                  backgroundColor: PLOT_COLORS[index % PLOT_COLORS.length],
-                }}
-              />
-              <span>
-                {signal.messageName} - {signal.signalName}
-              </span>
-            </div>
-            <button
-              onClick={() => onRemoveSignal(signal.msgID, signal.signalName)}
-              className="text-red-400 hover:text-red-300 ml-2"
+    <div className="bg-data-module-bg rounded-md flex flex-col min-w-0">
+      <div className="flex items-start gap-2 px-2 pt-1.5">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0 flex-1">
+          {signals.map((signal, index) => (
+            <span
+              key={`${signal.msgID}-${signal.signalName}`}
+              className="inline-flex items-center gap-1.5 text-xs min-w-0"
+              title={`${signal.signalName} in ${signal.messageName} (${signal.msgID})`}
             >
-              Remove
+              <span className="w-3 h-[3px] rounded-full shrink-0" style={{ background: colorOf(index) }} />
+              <span className="tl-text truncate max-w-[12rem]">{signal.signalName}</span>
+              <span
+                ref={(span) => {
+                  valueRefs.current[index] = span;
+                }}
+                className="tl-text font-mono font-semibold tabular-nums"
+              >
+                —
+              </span>
+              <span className="tl-muted">{displayUnit(signal.unit || getSignalAxisDef(signal.signalName)?.unit)}</span>
+              <button
+                type="button"
+                className="plot-icon-btn plot-icon-btn-sm"
+                onClick={() => onRemoveSignal(signal.msgID, signal.signalName)}
+                aria-label={`Remove ${signal.signalName}`}
+                title={`Remove ${signal.signalName}`}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          ))}
+        </div>
+        <div className="flex items-center gap-0.5 shrink-0">
+          {onAddSignal && (
+            <button
+              type="button"
+              className="plot-icon-btn"
+              onClick={() => setAdding((on) => !on)}
+              aria-expanded={adding}
+              aria-label="Add a signal to this plot"
+              title="Add a signal to this plot"
+            >
+              <Plus size={14} />
             </button>
-          </div>
-        ))}
+          )}
+          <button
+            type="button"
+            className="plot-icon-btn plot-icon-btn-text"
+            onClick={changeScale}
+            title={
+              scale === "dbc"
+                ? "Y axes use each signal's DBC range, where the DBC gives a real one. Click to fit them to the data instead."
+                : "Y axes fit the data on screen. Click to use each signal's DBC range instead."
+            }
+          >
+            {scale === "dbc" ? "DBC" : "FIT"}
+          </button>
+          {import.meta.env.VITE_INTERNAL && (
+            <button
+              type="button"
+              className="plot-icon-btn plot-icon-btn-text"
+              onClick={handleOpenInGrafana}
+              disabled={grafanaStatus === "loading"}
+              title={grafanaStatus === "error" ? grafanaError : "Open these signals in Grafana"}
+            >
+              {grafanaStatus === "loading" ? "…" : "Grafana"}
+            </button>
+          )}
+          <button type="button" className="plot-icon-btn" onClick={onClosePlot} aria-label="Close plot" title="Close plot">
+            <X size={14} />
+          </button>
+        </div>
       </div>
 
-      {signals.length === 0 && (
-        <div className="text-center text-gray-500 py-4 text-sm">
-          No signals added to this plot
+      {adding && onAddSignal && (
+        <div className="px-2 pt-1">
+          <SignalSearchBox
+            autoFocus
+            label={`plot ${plotId}`}
+            placeholder="Add a signal to this plot"
+            signals={dbcSignals}
+            onPick={(s) => {
+              onAddSignal({ msgID: s.msgID, signalName: s.signalName, messageName: s.messageName, unit: s.unit });
+              setAdding(false);
+            }}
+            onCancel={() => setAdding(false)}
+          />
         </div>
       )}
 
-      {onAddSignal && (
-        <SignalSearchBox
-          className="mt-2"
-          label={`plot ${plotId}`}
-          placeholder="Add a signal to this plot"
-          signals={dbcSignals}
-          onPick={(s) => onAddSignal({ msgID: s.msgID, signalName: s.signalName, messageName: s.messageName, unit: s.unit })}
-        />
-      )}
-
-      {/* Open in Grafana — internal build only */}
-      {import.meta.env.VITE_INTERNAL && signals.length > 0 && (
-        <div className="mt-2">
-          <button
-            onClick={handleOpenInGrafana}
-            disabled={grafanaStatus === "loading"}
-            className="w-full px-3 py-2 rounded text-sm font-medium transition-colors
-              bg-orange-600 hover:bg-orange-500 text-white
-              disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {grafanaStatus === "loading"
-              ? "Creating dashboard…"
-              : "📊 Open in Grafana"}
-          </button>
-          {grafanaStatus === "error" && (
-            <p className="text-red-400 text-xs mt-1">{grafanaError}</p>
-          )}
-        </div>
-      )}
+      <div ref={plotRef} className="w-full" style={{ height: heightPx }} />
     </div>
   );
 }

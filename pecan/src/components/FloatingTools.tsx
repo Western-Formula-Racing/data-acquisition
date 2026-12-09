@@ -6,7 +6,7 @@ import FloatingTimeline from "./FloatingTimeline";
 
 // Pages that already render an inline TimelineBar, so the floating timeline
 // overlay (and its shortcut) would be redundant there.
-const INLINE_TIMELINE_PATHS = ["/dashboard", "/trace", "/replay-viewer"];
+const INLINE_TIMELINE_PATHS = ["/dashboard", "/replay-viewer"];
 
 function FloatingTools() {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -15,7 +15,8 @@ function FloatingTools() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const isOnTracePage = location.pathname.endsWith("/trace");
+  // CAN Trace is a Dashboard tab.
+  const isOnTracePage = location.pathname.endsWith("/dashboard") && new URLSearchParams(location.search).get("tab") === "trace";
   const hasInlineTimeline = INLINE_TIMELINE_PATHS.some((p) =>
     location.pathname.endsWith(p)
   );
@@ -101,7 +102,7 @@ function FloatingTools() {
             ) : (
               <button
                 onClick={() => {
-                  navigate("/trace");
+                  navigate("/dashboard?tab=trace");
                   setMenuOpen(false);
                 }}
                 className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--color-floating-bg)]/95 border border-slate-600/60 shadow-lg text-[11px] font-mono text-slate-200 hover:bg-[var(--color-floating-bg-hover)] transition-colors"

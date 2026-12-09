@@ -66,7 +66,7 @@ const features: FeatureCard[] = [
         title: "CAN Trace",
       description: "Live timestamped log of every raw CAN frame, with scroll and fixed views, delta timing, and CSV export.",
         icon: ScrollText,
-        path: "/trace",
+        path: "/dashboard?tab=trace",
                 accentBorder: "border-cyan-400/35",
                 accentGlow: "hover:shadow-cyan-500/15",
                 accentBg: "from-cyan-500/8 to-teal-600/4",

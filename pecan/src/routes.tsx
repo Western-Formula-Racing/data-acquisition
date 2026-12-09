@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 import { createBrowserRouter } from "react-router";
+import TraceRedirect from "./components/TraceRedirect";
 import App from "./App";
 
 const Dashboard = lazy(() => import("./pages/Dashboard"));
@@ -12,7 +13,6 @@ const SystemLink = lazy(() => import("./pages/SystemLink"));
 const Landing = lazy(() => import("./pages/Landing"));
 const ThrottleMapper = lazy(() => import("./pages/ThrottleMapper"));
 const SensorValidator = lazy(() => import("./pages/SensorValidator"));
-const Trace = lazy(() => import("./pages/Trace"));
 const DataTransmitter = lazy(() => import("./pages/Transmitter"));
 
 // Get base path for GitHub Pages deployment
@@ -36,7 +36,7 @@ export const router = createBrowserRouter([
       { path: "system-link", element: <Suspense fallback={<Fallback />}><SystemLink /></Suspense> },
       { path: "throttle-mapper", element: <Suspense fallback={<Fallback />}><ThrottleMapper /></Suspense> },
       { path: "sensor-validator", element: <Suspense fallback={<Fallback />}><SensorValidator /></Suspense> },
-      { path: "trace", element: <Suspense fallback={<Fallback />}><Trace /></Suspense> },
+      { path: "trace", element: <TraceRedirect /> },
       { path: "replay-viewer", element: <Suspense fallback={<Fallback />}><Dashboard /></Suspense> },
       { path: "can-transmitter", element: <Suspense fallback={<Fallback />}><DataTransmitter /></Suspense> },
     ],

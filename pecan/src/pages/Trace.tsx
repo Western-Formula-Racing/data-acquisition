@@ -418,7 +418,12 @@ const TRACE_TOUR_STEPS: TourStep[] = [
   },
 ];
 
-function Trace() {
+interface TraceProps {
+  /** Shown as a Dashboard tab, under the Dashboard's own timeline. */
+  embedded?: boolean;
+}
+
+function Trace({ embedded = false }: TraceProps) {
   const {
     source,
     mode,
@@ -509,15 +514,17 @@ function Trace() {
 
   return (
     <div className="h-full flex flex-col bg-[var(--color-background)] text-slate-200 overflow-hidden">
-      {/* ── Toolbar ── */}
-      <div className="flex items-center gap-3 px-4 py-2 border-b border-white/10 bg-[var(--color-sidebar)] flex-shrink-0 flex-wrap">
+      {/* ── Toolbar ── (embedded, the tour's first step points at the whole toolbar) */}
+      <div id={embedded ? "trace-toolbar-title" : undefined} className="flex items-center gap-3 px-4 py-2 border-b border-white/10 bg-[var(--color-sidebar)] flex-shrink-0 flex-wrap">
         {/* Title */}
-        <span
-          id="trace-toolbar-title"
-          className="trace-page-title mr-2"
-        >
-          CAN TRACE
-        </span>
+        {!embedded && (
+          <span
+            id="trace-toolbar-title"
+            className="trace-page-title mr-2"
+          >
+            CAN TRACE
+          </span>
+        )}
 
         {/* Tour start button */}
         <button
@@ -621,9 +628,11 @@ function Trace() {
         </button>
       </div>
 
-      <div className="px-4 pt-3">
-        <TimelineBar />
-      </div>
+      {!embedded && (
+        <div className="px-4 pt-3">
+          <TimelineBar />
+        </div>
+      )}
 
       {/* ── Column header ── */}
       {viewMode === "scroll" ? (
