@@ -1,8 +1,9 @@
 import Dropdown from "./Dropdown";
 import React, { memo, useState, useMemo, useEffect } from "react";
-import { determineCategory, getCategoryColor } from "../config/categories";
+import { ChartLine } from "lucide-react";
+import { determineCategory, getCategoryColor, useCategoriesVersion } from "../config/categories";
 import { useIntersectionObserver } from "../utils/useIntersectionObserver";
-import { dataStore, FREQUENCY_WINDOW_MS } from "../lib/DataStore";
+import { dataStore, formatRate } from "../lib/DataStore";
 import { useTimelineCursor } from "../context/TimelineContext";
 
 interface InputProps {
@@ -47,7 +48,7 @@ const DataTextBox = ({
 function DataCardComponent({ msgID, name, category, data, rawData, compact, onSignalClick, onTraceClick }: Readonly<InputProps>) {
   const { mode, selectedTimeMs } = useTimelineCursor();
 
-  const [currentTime, setCurrentTime] = useState(Date.now());
+  const [, setCurrentTime] = useState(Date.now());
   const [ref, isIntersecting] = useIntersectionObserver('200px');
 
   useEffect(() => {
@@ -57,20 +58,14 @@ function DataCardComponent({ msgID, name, category, data, rawData, compact, onSi
     return () => clearInterval(interval);
   }, [isIntersecting, mode]);
 
-  const hz = useMemo(() => {
-    if (mode === "paused") {
-      return dataStore.getFrequencyAt(msgID, FREQUENCY_WINDOW_MS, selectedTimeMs);
-    }
-    return dataStore.getFrequency(msgID, FREQUENCY_WINDOW_MS);
-  }, [msgID, currentTime, mode, selectedTimeMs]);
+  // The tick above re-renders this every half second while live.
+  const rate = dataStore.getRate(msgID, mode === "paused" ? selectedTimeMs : undefined);
 
-  const computedCategory = useMemo(() => {
-    return determineCategory(msgID, category);
-  }, [category, msgID]);
+  // Re-renders when the categories are edited in Settings.
+  useCategoriesVersion();
+  const computedCategory = determineCategory(msgID, category);
 
-  const categoryColor = useMemo(() => {
-    return getCategoryColor(computedCategory);
-  }, [computedCategory]);
+  const categoryColor = getCategoryColor(computedCategory);
 
   const [collapsed, setCollapsed] = useState(false);
   const menuItems = collapsed ? ["Add to Favourites", "br", "Expand"] : ["Add to Favourites", "br", "Collapse"];
@@ -197,18 +192,19 @@ function DataCardComponent({ msgID, name, category, data, rawData, compact, onSi
             const unit = parts.length > 1 ? parts.slice(1).join(" ") : "";
 
             return (
-              <div key={`${label}-${idx}`} className="grid grid-cols-5 w-full">
+              <div
+                key={`${label}-${idx}`}
+                className="group relative grid grid-cols-5 w-full cursor-pointer hover:opacity-80"
+                title={`Plot ${label}`}
+                onClick={(e) => onSignalClick?.(msgID, label, name, unit, e)}
+              >
                 {/* Left column (label) */}
-                <div
-                  className="col-span-3 p-[5px] cursor-pointer hover:opacity-80"
-                  onClick={(e) => {
-                    if (onSignalClick) {
-                      onSignalClick(msgID, label, name, unit, e);
-                    }
-                  }}
-                >
+                <div className="col-span-3 p-[5px]">
                   <DataTextBox align="center">{label}</DataTextBox>
                 </div>
+                {onSignalClick && (
+                  <ChartLine aria-hidden className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-sidebarfg/40 group-hover:text-sky-400" />
+                )}
                 {/* Right column (value) */}
                 <div className="col-span-2 p-[5px]">
                   <DataTextBox align="center">{value}</DataTextBox>
@@ -224,10 +220,10 @@ function DataCardComponent({ msgID, name, category, data, rawData, compact, onSi
         <div className={`${compact ? "text-[11px] grid-cols-7" : "text-xs grid-cols-6"} h-[50px] grid text-white  items-center justify-start`}>
           <p id="raw-data" className={`${compact ? "col-span-4" : "col-span-3"} font-semibold`}>&nbsp;&nbsp;&nbsp;{rawData || "00 01 02 03 04 05 06 07"}</p>
           <p id="raw-data-received" className={`${compact ? "col-span-3" : "col-span-3"} text-end font-semibold flex items-center justify-end gap-2`}>
-            Frequency:&nbsp;{hz === 0 ? (
+            Frequency:&nbsp;{rate.stopped ? (
               <span className="text-orange-500 font-bold animate-pulse">STOPPED</span>
             ) : (
-              `${hz.toFixed(1)} Hz`
+              formatRate(rate.hz)
             )}
             <button
               type="button"

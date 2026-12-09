@@ -3,7 +3,8 @@ import Plotly from "plotly.js-dist-min";
 import { dataStore } from "../lib/DataStore";
 import { createGrafanaDashboard } from "../services/GrafanaService";
 import { useTimeline } from "../context/TimelineContext";
-import { getSignalAxisDef, getValueDefs } from "../utils/canProcessor";
+import { getSignalAxisDef, getValueDefs, type DbcSignalRef } from "../utils/canProcessor";
+import SignalSearchBox from "./SignalSearchBox";
 
 const PLOT_AXIS_RANGE_KEY = "pecan:plot-axis-range-source";
 const STATE_OVERLAY_MSG_ID = "0x7D2";
@@ -41,6 +42,9 @@ interface PlotManagerProps {
   isLive: boolean;
   onRemoveSignal: (msgID: string, signalName: string) => void;
   onClosePlot: () => void;
+  onAddSignal?: (signal: PlotSignal) => void;
+  /** Offered when adding a signal to this plot. */
+  dbcSignals?: DbcSignalRef[];
 }
 
 function PlotManager({
@@ -51,6 +55,8 @@ function PlotManager({
   isLive,
   onRemoveSignal,
   onClosePlot,
+  onAddSignal,
+  dbcSignals = [],
 }: PlotManagerProps) {
   const plotRef = useRef<HTMLDivElement>(null);
   const [isInitialized, setIsInitialized] = useState(false);
@@ -428,7 +434,8 @@ function PlotManager({
   return (
     <div className="bg-data-module-bg rounded-md p-3 mb-3">
       <div className="flex justify-between items-center mb-2">
-        <h3 className="text-white font-semibold">Plot {plotId}</h3>
+        {/* A span, since Bootstrap's heading sizes override Tailwind's. */}
+        <span className="text-white font-semibold">Plot {plotId}</span>
         <button
           onClick={onClosePlot}
           className="text-red-400 hover:text-red-300 px-2 py-1 rounded"
@@ -472,6 +479,16 @@ function PlotManager({
         <div className="text-center text-gray-500 py-4 text-sm">
           No signals added to this plot
         </div>
+      )}
+
+      {onAddSignal && (
+        <SignalSearchBox
+          className="mt-2"
+          label={`plot ${plotId}`}
+          placeholder="Add a signal to this plot"
+          signals={dbcSignals}
+          onPick={(s) => onAddSignal({ msgID: s.msgID, signalName: s.signalName, messageName: s.messageName, unit: s.unit })}
+        />
       )}
 
       {/* Open in Grafana — internal build only */}

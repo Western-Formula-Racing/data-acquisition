@@ -1,11 +1,16 @@
-# CAN Message Category Configuration
-# Format: CategoryName,TailwindColorClass,MessageIDs
-# Message IDs can be individual numbers or ranges (e.g., 100-110)
-# Lines starting with # are comments
-
-VCU,bg-sky-400,192-194
-BMS,bg-orange-400,512,513
-INV,bg-green-400,256,257
-SENSORS,bg-purple-500,768
-COOLING,bg-blue-600,1280
-ACCU,bg-red-500,1006-1055
+# Dashboard categories, matched to the team DBC (WFR_DBC.dbc).
+# Format: Name,TailwindColorClass,IDs
+# IDs are hex (0x0A0) or decimal (160), and ranges like 0x0A0-0x0B1 work.
+# The first line that matches wins. Lines starting with # are comments.
+STEERING,bg-fuchsia-600,0x067
+INVERTER,bg-emerald-600,0x0A0-0x0B1
+INV CMD,bg-teal-700,0x0C0-0x0C2
+BMS,bg-orange-600,0x202,0x425-0x427
+ACCU,bg-red-600,0x3E9-0x424
+CHARGER,bg-amber-600,0x1806E5F4,0x18FF50E5
+VCU,bg-sky-600,0x7D0,0x7D2
+PDM,bg-indigo-500,0x7D1,0x7D4,0x7DC
+SENSORS,bg-violet-600,0x7DE-0x7E5
+IMU,bg-cyan-700,0x7E8-0x7EB
+APPS CAL,bg-stone-500,0x7E6-0x7E7
+BASE,bg-slate-500,0x4B0

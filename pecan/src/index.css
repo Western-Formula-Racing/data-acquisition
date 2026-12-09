@@ -1,5 +1,7 @@
 @import "bootstrap/dist/css/bootstrap.min.css";
 @import "tailwindcss";
+/* Dashboard category colours come from a text setting, so Tailwind can't find them in the source. */
+@source inline("bg-{red,orange,amber,yellow,lime,green,emerald,teal,cyan,sky,blue,indigo,violet,purple,fuchsia,pink,rose,slate,gray,zinc,neutral,stone}-{400,500,600,700,800}");
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -714,6 +716,109 @@ p {
     background: var(--pill-active-bg);
     color: var(--pill-active-fg);
     border-color: var(--pill-active-border);
+}
+
+/* Timeline controls: one neutral style, with colour kept for going live. */
+.tl-text {
+    color: var(--color-text-secondary);
+}
+.tl-muted {
+    color: var(--color-text-secondary);
+    opacity: 0.7;
+}
+.tl-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    height: 1.75rem;
+    padding: 0 0.6rem;
+    border-radius: 0.375rem;
+    border: 1px solid var(--color-border);
+    background: var(--color-border-subtle);
+    color: var(--color-text-secondary);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background 150ms ease, border-color 150ms ease;
+}
+.tl-btn:hover:not(:disabled) {
+    background: var(--color-border-strong);
+    border-color: var(--color-border-strong);
+}
+.tl-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+.tl-btn-icon {
+    width: 1.75rem;
+    padding: 0;
+}
+.tl-btn-live {
+    background: var(--pill-success-bg);
+    border-color: var(--pill-success-border);
+    color: var(--pill-success-fg);
+}
+.tl-btn-live:hover:not(:disabled) {
+    background: rgba(34, 197, 94, 0.28);
+    border-color: rgba(34, 197, 94, 0.6);
+}
+.tl-select {
+    height: 1.75rem;
+    padding: 0 0.3rem;
+    border-radius: 0.375rem;
+    border: 1px solid var(--color-border);
+    background: var(--color-border-subtle);
+    color: var(--color-text-secondary);
+    font-size: 0.75rem;
+}
+.tl-live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    height: 1.75rem;
+    padding: 0 0.65rem;
+    border-radius: 9999px;
+    border: 1px solid var(--chip-live-border);
+    background: var(--chip-live-bg);
+    color: var(--chip-live-fg);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+}
+.tl-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 0.25rem);
+    z-index: 40;
+    width: 17rem;
+    padding: 0.25rem;
+    border-radius: 0.5rem;
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-sidebar);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+.tl-menu-item {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 0.45rem 0.6rem;
+    border-radius: 0.375rem;
+    color: var(--color-text-primary);
+    font-size: 0.8rem;
+}
+.tl-menu-item:hover:not(:disabled) {
+    background: var(--color-border-subtle);
+}
+.tl-menu-item:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+.tl-menu-item small {
+    display: block;
+    color: var(--color-text-secondary);
+    opacity: 0.75;
+    font-size: 0.7rem;
 }
 
 .timeline-checkpoint:hover {

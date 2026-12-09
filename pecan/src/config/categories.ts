@@ -6,19 +6,22 @@
  * 
  * Format:
  * CategoryName,Color,MessageIDs
- * 
+ *
  * Examples:
- * BMS,bg-orange-400,1,2,100-110
- * VCU,bg-sky-400,256,512
- * TEST MSG,bg-purple-500,256,512
+ * BMS,bg-orange-600,0x202,0x425-0x427
+ * VCU,bg-sky-600,2000,2002
+ *
+ * Edits in Settings are kept in this browser (and in the account when signed in).
  */
 
+import { useSyncExternalStore } from 'react';
 import categoryConfig from '../assets/categories.txt?raw';
 
 export interface Category {
   name: string;
   color: string;
-  messageIds: Set<number>;
+  /** Inclusive [first, last] CAN ID ranges; a single ID is [id, id]. */
+  ranges: Array<[number, number]>;
 }
 
 /**
@@ -26,26 +29,23 @@ export interface Category {
  */
 export const DEFAULT_CATEGORY = {
   name: "NO CAT",
-  color: "bg-blue-500"
+  color: "bg-zinc-600"
 };
 
-/**
- * Parse a range string like "100-110" into an array of numbers
- */
-function parseRange(range: string): number[] {
-  const parts = range.split('-');
-  if (parts.length === 2) {
-    const start = parseInt(parts[0]);
-    const end = parseInt(parts[1]);
-    if (!isNaN(start) && !isNaN(end)) {
-      const result: number[] = [];
-      for (let i = start; i <= end; i++) {
-        result.push(i);
-      }
-      return result;
-    }
-  }
-  return [];
+/** PECAN's own link rows, like __car_link__, which have no CAN ID. */
+export const LINK_CATEGORY = {
+  name: "LINK",
+  color: "bg-slate-600"
+};
+
+const STORAGE_KEY = "pecan:categories";
+const CAN_STD_MAX = 0x7ff;
+const CAN_EFF_FLAG = 0x80000000;
+
+/** "0x0A0" or "160". A DBC marks extended IDs with bit 31, which the Dashboard's IDs don't have. */
+function parseId(text: string): number {
+  const id = /^0x[0-9a-f]+$/i.test(text) ? parseInt(text, 16) : /^\d+$/.test(text) ? parseInt(text, 10) : NaN;
+  return id > CAN_STD_MAX ? (id & ~CAN_EFF_FLAG) >>> 0 : id;
 }
 
 /**
@@ -53,10 +53,8 @@ function parseRange(range: string): number[] {
  */
 function parseCategories(configText: string): Category[] {
   const categories: Category[] = [];
-  const lines = configText.split('\n');
 
-  for (const line of lines) {
-    // Skip empty lines and comments
+  for (const line of configText.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) {
       continue;
@@ -68,38 +66,33 @@ function parseCategories(configText: string): Category[] {
       continue;
     }
 
-    const name = parts[0];
-    const color = parts[1];
-    const messageIds = new Set<number>();
-
-    // Parse message IDs (parts[2] onwards)
-    for (let i = 2; i < parts.length; i++) {
-      const part = parts[i];
-
-      // Check if it's a range (e.g., "100-110")
-      if (part.includes('-')) {
-        const rangeIds = parseRange(part);
-        rangeIds.forEach(id => messageIds.add(id));
-      } else {
-        // Single ID
-        const id = parseInt(part);
-        if (!isNaN(id)) {
-          messageIds.add(id);
-        }
-      }
+    const [name, color, ...idParts] = parts;
+    const ranges: Array<[number, number]> = [];
+    for (const part of idParts) {
+      const [first, last = first] = part.split('-').map(parseId);
+      if (!isNaN(first) && !isNaN(last)) ranges.push([Math.min(first, last), Math.max(first, last)]);
     }
-
-    categories.push({ name, color, messageIds });
+    categories.push({ name, color, ranges });
   }
 
   return categories;
 }
 
-/**
- * Loaded categories from configuration file
- */
-export let CATEGORIES: Category[] = parseCategories(categoryConfig);
-let currentCategoryConfigText = categoryConfig;
+function savedConfig(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** The categories PECAN ships with, from src/assets/categories.txt. */
+export const DEFAULT_CATEGORY_CONFIG = categoryConfig;
+
+let currentCategoryConfigText = savedConfig() ?? categoryConfig;
+let CATEGORIES: Category[] = parseCategories(currentCategoryConfigText);
+let version = 0;
+const listeners = new Set<() => void>();
 
 /**
  * Returns the raw text representation currently driving the categories
@@ -115,8 +108,31 @@ export function getCategoryConfigString(): string {
 export function updateCategories(configText: string) {
   currentCategoryConfigText = configText;
   CATEGORIES = parseCategories(configText);
+  version++;
+  listeners.forEach((listener) => listener());
 }
 
+/** Applies categories and keeps them in this browser, or forgets them when they're the defaults. */
+export function saveCategories(configText: string) {
+  updateCategories(configText);
+  try {
+    if (configText === categoryConfig) localStorage.removeItem(STORAGE_KEY);
+    else localStorage.setItem(STORAGE_KEY, configText);
+  } catch {
+    // Private browsing can refuse storage; the change still applies until reload.
+  }
+}
+
+/** Re-renders a component when the categories change, so rows pick up an edit at once. */
+export function useCategoriesVersion(): number {
+  return useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    () => version
+  );
+}
 
 /**
  * Determine the category for a CAN message
@@ -128,24 +144,16 @@ export function determineCategory(
   msgID: string,
   explicitCategory?: string
 ): string {
-  // If explicit category is provided, use it
   if (explicitCategory) return explicitCategory;
+  if (/^__(car_link|link_|system_stats)/.test(msgID)) return LINK_CATEGORY.name;
 
-  // Parse hex ("0x1A3") or decimal ID strings
-  const numericId = msgID.startsWith("0x") || msgID.startsWith("0X")
-    ? parseInt(msgID, 16)
-    : parseInt(msgID, 10);
+  const numericId = parseId(msgID);
   if (isNaN(numericId)) return DEFAULT_CATEGORY.name;
 
-  // Find first matching category
-  for (const category of CATEGORIES) {
-    if (category.messageIds.has(numericId)) {
-      return category.name;
-    }
-  }
-
-  // No match found, return default
-  return DEFAULT_CATEGORY.name;
+  const category = CATEGORIES.find((cat) =>
+    cat.ranges.some(([first, last]) => numericId >= first && numericId <= last)
+  );
+  return category?.name ?? DEFAULT_CATEGORY.name;
 }
 
 /**
@@ -154,8 +162,16 @@ export function determineCategory(
  * @returns Tailwind CSS color class
  */
 export function getCategoryColor(categoryName: string): string {
+  if (categoryName === LINK_CATEGORY.name) return LINK_CATEGORY.color;
   const category = CATEGORIES.find(cat => cat.name === categoryName);
   return category?.color ?? DEFAULT_CATEGORY.color;
+}
+
+/** Where a category sorts: in config order, then LINK, then NO CAT. */
+export function getCategoryRank(categoryName: string): number {
+  const index = CATEGORIES.findIndex(cat => cat.name === categoryName);
+  if (index >= 0) return index;
+  return categoryName === LINK_CATEGORY.name ? CATEGORIES.length : CATEGORIES.length + 1;
 }
 
 /**

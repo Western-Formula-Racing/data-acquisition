@@ -1,7 +1,8 @@
 import { memo, useState, useMemo, useEffect } from "react";
-import { determineCategory, getCategoryColor } from "../config/categories";
+import { ChartLine } from "lucide-react";
+import { determineCategory, getCategoryColor, useCategoriesVersion } from "../config/categories";
 import { useIntersectionObserver } from "../utils/useIntersectionObserver";
-import { dataStore, FREQUENCY_WINDOW_MS } from "../lib/DataStore";
+import { dataStore, formatRate } from "../lib/DataStore";
 import { useTimelineCursor } from "../context/TimelineContext";
 
 const CAN_STD_MAX = 0x7FF;
@@ -42,7 +43,7 @@ interface DataRowProps {
 function DataRowComponent({ msgID, name, category, data, rawData, index, initialOpen = false, isTourRow = false, isHighlighted = false, tourSignal, onSignalClick, onTraceClick }: Readonly<DataRowProps>) {
     const { mode, selectedTimeMs } = useTimelineCursor();
 
-    const [currentTime, setCurrentTime] = useState(Date.now());
+    const [, setCurrentTime] = useState(Date.now());
     const [ref, isIntersecting] = useIntersectionObserver('200px'); // Pre-load slightly offscreen
 
     useEffect(() => {
@@ -52,20 +53,14 @@ function DataRowComponent({ msgID, name, category, data, rawData, index, initial
         return () => clearInterval(interval);
     }, [isIntersecting, mode]);
 
-    const hz = useMemo(() => {
-        if (mode === "paused") {
-            return dataStore.getFrequencyAt(msgID, FREQUENCY_WINDOW_MS, selectedTimeMs);
-        }
-        return dataStore.getFrequency(msgID, FREQUENCY_WINDOW_MS);
-    }, [msgID, currentTime, mode, selectedTimeMs]);
+    // The tick above re-renders this every half second while live.
+    const rate = dataStore.getRate(msgID, mode === "paused" ? selectedTimeMs : undefined);
 
-    const computedCategory = useMemo(() => {
-        return determineCategory(msgID, category);
-    }, [category, msgID]);
+    // Re-renders when the categories are edited in Settings.
+    useCategoriesVersion();
+    const computedCategory = determineCategory(msgID, category);
 
-    const categoryColor = useMemo(() => {
-        return getCategoryColor(computedCategory);
-    }, [computedCategory]);
+    const categoryColor = getCategoryColor(computedCategory);
 
     // Alternating row background 
     const rowBg = index % 2 === 0 ? "bg-sidebar" : "bg-data-module-bg";
@@ -153,10 +148,10 @@ function DataRowComponent({ msgID, name, category, data, rawData, index, initial
 
                 {/* Time column */}
                 <div className="col-span-2 flex justify-left items-center ps-3">
-                    {hz === 0 ? (
+                    {rate.stopped ? (
                         <span className="text-orange-500 font-bold animate-pulse">STOPPED</span>
                     ) : (
-                        `${hz.toFixed(1)} Hz`
+                        formatRate(rate.hz)
                     )}
                 </div>
             </div>
@@ -188,21 +183,22 @@ function DataRowComponent({ msgID, name, category, data, rawData, index, initial
                             const unit = parts.length > 1 ? parts.slice(1).join(" ") : "";
 
                             return (
-                                <div key={`${label}-${idx}`} className="col-span-5 grid grid-cols-5">
-                                    <div
-                                        className="col-span-2 cursor-pointer hover:bg-data-textbox-bg/30"
-                                        onClick={(e) => {
-                                            if (onSignalClick) {
-                                                onSignalClick(msgID, label, name, unit, e);
-                                            }
-                                        }}
-                                    >
+                                <div
+                                    key={`${label}-${idx}`}
+                                    className="group col-span-5 grid grid-cols-5 cursor-pointer hover:bg-data-textbox-bg/30"
+                                    title={`Plot ${label}`}
+                                    onClick={(e) => onSignalClick?.(msgID, label, name, unit, e)}
+                                >
+                                    <div className="col-span-2 flex items-center">
                                         <div
                                             id={isTourRow && (tourSignal ? label === tourSignal : idx === 0) ? "tour-signal-label" : undefined}
-                                            className="w-full text-white text-sm font-semibold py-2 px-3 text-left break-words"
+                                            className="flex-1 min-w-0 text-white text-sm font-semibold py-2 px-3 text-left break-words"
                                         >
                                             {label}
                                         </div>
+                                        {onSignalClick && (
+                                            <ChartLine aria-hidden className="w-4 h-4 mr-2 shrink-0 text-sidebarfg/40 group-hover:text-sky-400" />
+                                        )}
                                     </div>
                                     <div className="col-span-3 border-l-3 border-data-textbox-bg overflow-hidden">
                                         <div className="w-full text-white text-sm font-semibold py-2 px-3 text-left truncate">

@@ -7,6 +7,9 @@ import type { PlotSignal } from "../components/PlotManager";
 import PlotControls from "../components/PlotControls";
 import TracePanel from "../components/TracePanel";
 import { dataStore } from "../lib/DataStore";
+import { determineCategory, getCategoryRank } from "../config/categories";
+import { getActiveDbcSignals } from "../utils/canProcessor";
+import SignalSearchBox from "../components/SignalSearchBox";
 import { useAllLatestMessages, useDataStoreStats } from "../lib/useDataStore";
 import TourGuide from "../components/TourGuide";
 import { isViewerOnly } from "../lib/baseStation";
@@ -404,26 +407,9 @@ function Dashboard() {
         }
       }
       case "category": {
-        // Sort by computed category matching DataRow logic
-        const sorted = [...base].sort((a, b) => {
-          const getCat = (entry: any) => {
-            const [, sample] = entry;
-            const data = sample.data;
-            if (!data || Object.keys(data).length === 0) return "ZZZ_NO_CAT";
-            const signalNames = Object.keys(data);
-            const hasINV = signalNames.some((name) => name.includes("INV"));
-            const hasBMS =
-              signalNames.some(
-                (name) => name.includes("BMS") || name.includes("TORCH")
-              ) || sample.messageName.includes("TORCH");
-            const hasVCU = signalNames.some((name) => name.includes("VCU"));
-            if (hasVCU) return "VCU";
-            else if (hasBMS) return "BMS/TORCH";
-            else if (hasINV) return "INV";
-            else return "ZZZ_NO_CAT";
-          };
-          return getCat(a).localeCompare(getCat(b));
-        });
+        // The same groups as the Category column, in the order Settings lists them.
+        const rank = (msgID: string) => getCategoryRank(determineCategory(msgID));
+        const sorted = [...base].sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0]));
         return sortingFilter.current.category == 0 ? sorted : sorted.reverse();
       }
       case "id": {
@@ -487,6 +473,8 @@ function Dashboard() {
 
   // Plot Management Functions
   // =====================================================================
+  // Cached per DBC, so this is cheap on every render.
+  const dbcSignals = getActiveDbcSignals();
   const handleSignalClick = useCallback((
     msgID: string,
     signalName: string,
@@ -877,16 +865,15 @@ function Dashboard() {
         </button>
 
         <div className={`flex-1 overflow-y-auto ${plotPanelOpen ? '' : 'hidden md:block'}`}>
-          {/* Time Window Control */}
-          <div className="bg-data-module-bg rounded-md p-3 mb-3">
-            <h3 className="text-white font-semibold mb-2">Plot Settings</h3>
-            <div className="flex flex-col gap-2">
-              <label className="text-gray-300 text-sm">
-                Time Window (seconds, max 120):
-              </label>
-              {plotTimeWindow > 30000 && (
-                <p className="text-yellow-400 text-xs">Downsampling to 100ms bins (window &gt; 30s)</p>
-              )}
+          <div className="bg-data-module-bg rounded-md p-3 mb-3 space-y-2">
+            <SignalSearchBox
+              label="a new plot"
+              placeholder="Plot a signal: name, message or CAN ID"
+              signals={dbcSignals}
+              onPick={(s) => handleNewPlot({ msgID: s.msgID, signalName: s.signalName, messageName: s.messageName, unit: s.unit })}
+            />
+            <label className="flex items-center gap-2 text-gray-300 text-sm">
+              Show the last
               <input
                 type="number"
                 min="1"
@@ -901,16 +888,22 @@ function Dashboard() {
                 onKeyDown={(e) => {
                   if (e.key === "Enter") (e.target as HTMLInputElement).blur();
                 }}
-                className="bg-data-textbox-bg text-white rounded px-2 py-1 text-sm"
+                className="w-16 bg-data-textbox-bg text-white rounded px-2 py-1 text-sm"
               />
-            </div>
+              seconds
+            </label>
+            {plotTimeWindow > 30000 && (
+              <p className="text-yellow-400 text-xs">Over 30 s, points are averaged into 100 ms steps.</p>
+            )}
           </div>
 
           {/* Plots */}
           {plots.length === 0 ? (
-            <div className="text-center text-gray-500 mt-10">
+            <div className="text-center text-gray-500 mt-8 px-4">
               <p className="mb-2">No plots yet</p>
-              <p className="text-sm">Click on a sensor to create a plot</p>
+              <p className="text-sm">
+                Search for a signal above, or open a message on the left and click one of its signals.
+              </p>
             </div>
           ) : (
             plots.map((plot) => (
@@ -925,6 +918,8 @@ function Dashboard() {
                   handleRemoveSignalFromPlot(plot.id, msgID, signalName)
                 }
                 onClosePlot={() => handleClosePlot(plot.id)}
+                onAddSignal={(s) => handleAddToPlot(plot.id, s)}
+                dbcSignals={dbcSignals}
               />
             ))
           )}

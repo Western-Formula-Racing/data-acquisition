@@ -45,8 +45,15 @@ interface TimelineContextValue {
   coldWarning: string | null;
   dismissColdWarning: () => void;
   setWindowMs: (windowMs: number) => void;
+  /** Moves the cursor there and pauses. */
   seek: (timeMs: number) => void;
   goLive: () => void;
+  /** True while the cursor moves forward from a paused point. Catching up with live data goes live. */
+  playing: boolean;
+  playbackSpeed: number;
+  play: () => void;
+  pause: () => void;
+  setPlaybackSpeed: (speed: number) => void;
   loadReplayFrames: (
     frames: ReplayFrame[],
     fileName: string,
@@ -64,6 +71,8 @@ interface TimelineContextValue {
 const LIVE_CHECKPOINTS_STORAGE_KEY = "pecan:timeline:checkpoints";
 const REPLAY_CHECKPOINTS_STORAGE_KEY = "pecan:timeline:replay:checkpoints";
 const DEFAULT_WINDOW_MS = 30000;
+const PLAYBACK_TICK_MS = 100;
+const MAX_PLAYBACK_SPEED = 16;
 
 const TimelineContext = createContext<TimelineContextValue | null>(null);
 const TimelineCursorContext = createContext<{ mode: TimelineMode; selectedTimeMs: number } | null>(null);
@@ -144,6 +153,15 @@ export function TimelineProvider({ children }: { children: ReactNode }) {
   const [collectionEndMs, setCollectionEndMs] = useState<number | null>(null);
   const [latestLiveDataMs, setLatestLiveDataMs] = useState<number | null>(null);
   const [replaySession, setReplaySession] = useState<TimelineContextValue["replaySession"]>(null);
+  const [playing, setPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeedState] = useState(1);
+  // Read by the playback timer, so it needn't restart whenever these change.
+  const selectedTimeRef = useRef(selectedTimeMs);
+  const collectionEndRef = useRef(collectionEndMs);
+  useEffect(() => {
+    selectedTimeRef.current = selectedTimeMs;
+    collectionEndRef.current = collectionEndMs;
+  }, [selectedTimeMs, collectionEndMs]);
 
   // Cold store state
   const [isColdLoading, setIsColdLoading] = useState(false);
@@ -263,33 +281,37 @@ export function TimelineProvider({ children }: { children: ReactNode }) {
     setWindowMsState(clamped);
   }, []);
 
+  /** Pulls history from the cold store when `timeMs` is older than what's in memory. */
+  const loadAround = useCallback(
+    (timeMs: number, aheadMs: number) => {
+      if (source !== "live") return;
+      const hotOldest = dataStore.getStats("live").oldestSample;
+      if (hotOldest !== null && timeMs < hotOldest) {
+        // Slightly wider than windowMs so small moves don't trigger another load.
+        const pad = windowMs * 0.2;
+        const fetchStart = Math.max(collectionStartMs ?? timeMs, timeMs - windowMs - pad);
+        dataStore.prefetchWarmCache(fetchStart, timeMs + aheadMs).catch(console.warn);
+      } else {
+        // Back in hot territory — drop the warm cache to free memory.
+        dataStore.clearWarmCache();
+      }
+    },
+    [collectionStartMs, source, windowMs]
+  );
+
   const seek = useCallback(
     (timeMs: number) => {
       const clamped = clampTime(timeMs, collectionStartMs, collectionEndMs);
       setSelectedTimeMs(clamped);
       setMode("paused");
-
-      // If the cursor moved into cold territory, prefetch a warm cache window.
-      if (source === "live") {
-        const hotStats  = dataStore.getStats("live");
-        const hotOldest = hotStats.oldestSample;
-        if (hotOldest !== null && clamped < hotOldest) {
-          // Prefetch slightly wider than the current windowMs so small scrub
-          // movements don't immediately trigger another load.
-          const pad      = windowMs * 0.2;
-          const fetchStart = Math.max(collectionStartMs ?? clamped, clamped - windowMs - pad);
-          const fetchEnd   = clamped + pad;
-          dataStore.prefetchWarmCache(fetchStart, fetchEnd).catch(console.warn);
-        } else {
-          // Back in hot territory — drop the warm cache to free memory.
-          dataStore.clearWarmCache();
-        }
-      }
+      setPlaying(false);
+      loadAround(clamped, windowMs * 0.2);
     },
-    [collectionStartMs, collectionEndMs, source, windowMs]
+    [collectionStartMs, collectionEndMs, loadAround, windowMs]
   );
 
   const goLive = useCallback(() => {
+    setPlaying(false);
     setReplaySession(null);
     dataStore.setActiveSource("live");
     setSource("live");
@@ -304,6 +326,7 @@ export function TimelineProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clearReplaySession = useCallback(() => {
+    setPlaying(false);
     setReplaySession(null);
     dataStore.clear("replay");
     dataStore.setActiveSource("live");
@@ -454,6 +477,7 @@ export function TimelineProvider({ children }: { children: ReactNode }) {
 
     setSource("replay");
     setMode("paused");
+    setPlaying(false);
     setWindowMsState(replayWindowMs);
     setCheckpoints(importedCheckpoints);
     setLatestLiveDataMs(null);
@@ -461,6 +485,55 @@ export function TimelineProvider({ children }: { children: ReactNode }) {
     setCollectionEndMs(endTimeMs);
     setSelectedTimeMs(importedCursorMs);
   }, [windowMs]);
+
+  const play = useCallback(() => {
+    if (mode === "live") return;
+    // From the end of a replay, start again.
+    if (source === "replay" && collectionStartMs !== null && collectionEndMs !== null
+        && selectedTimeRef.current >= collectionEndMs) {
+      setSelectedTimeMs(collectionStartMs);
+    }
+    setPlaying(true);
+  }, [mode, source, collectionStartMs, collectionEndMs]);
+
+  const pause = useCallback(() => setPlaying(false), []);
+
+  const setPlaybackSpeed = useCallback((speed: number) => {
+    if (speed > 0 && speed <= MAX_PLAYBACK_SPEED) setPlaybackSpeedState(speed);
+  }, []);
+
+  useEffect(() => {
+    if (!playing) return;
+    let last = performance.now();
+    const id = setInterval(() => {
+      const now = performance.now();
+      const next = selectedTimeRef.current + (now - last) * playbackSpeed;
+      last = now;
+
+      if (source === "live") {
+        const { newestSample, oldestSample } = dataStore.getStats("live");
+        if (newestSample === null || next >= newestSample) {
+          goLive();
+          return;
+        }
+        // Keep the slider's right end at the newest data while playing towards it.
+        setCollectionEndMs((end) => (end === null || newestSample > end ? newestSample : end));
+        if (oldestSample !== null && next < oldestSample) loadAround(next, windowMs);
+      } else {
+        const end = collectionEndRef.current;
+        if (end !== null && next >= end) {
+          selectedTimeRef.current = end;
+          setSelectedTimeMs(end);
+          setPlaying(false);
+          return;
+        }
+      }
+
+      selectedTimeRef.current = next;
+      setSelectedTimeMs(next);
+    }, PLAYBACK_TICK_MS);
+    return () => clearInterval(id);
+  }, [playing, playbackSpeed, source, goLive, loadAround, windowMs]);
 
   const addCheckpoint = useCallback(
     (label?: string) => {
@@ -515,6 +588,11 @@ export function TimelineProvider({ children }: { children: ReactNode }) {
       setWindowMs,
       seek,
       goLive,
+      playing,
+      playbackSpeed,
+      play,
+      pause,
+      setPlaybackSpeed,
       loadReplayFrames,
       clearReplaySession,
       addCheckpoint,
@@ -538,6 +616,11 @@ export function TimelineProvider({ children }: { children: ReactNode }) {
       setWindowMs,
       seek,
       goLive,
+      playing,
+      playbackSpeed,
+      play,
+      pause,
+      setPlaybackSpeed,
       loadReplayFrames,
       clearReplaySession,
       addCheckpoint,

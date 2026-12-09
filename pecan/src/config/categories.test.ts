@@ -1,10 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_CATEGORY,
+  DEFAULT_CATEGORY_CONFIG,
+  LINK_CATEGORY,
   determineCategory,
   getAllCategoryNames,
   getCategoryColor,
   getCategoryConfigString,
+  getCategoryRank,
+  saveCategories,
   updateCategories,
 } from "./categories";
 
@@ -66,5 +70,87 @@ describe("categories config", () => {
     ].join("\n"));
 
     expect(getAllCategoryNames()).toEqual(["VALID"]);
+  });
+
+  it("reads hex IDs and ranges, and DBC-style extended IDs", () => {
+    updateCategories([
+      "INV,bg-emerald-600,0x0A0-0x0B1",
+      "CHARGER,bg-amber-600,0x98FF50E5",
+    ].join("\n"));
+    expect(determineCategory("0x0A0")).toBe("INV");
+    expect(determineCategory("0x0B1")).toBe("INV");
+    expect(determineCategory("0x0B2")).toBe(DEFAULT_CATEGORY.name);
+    // The Dashboard's IDs drop the extended flag the DBC writes in bit 31.
+    expect(determineCategory("0x18FF50E5")).toBe("CHARGER");
+  });
+
+  it("handles a wide range without listing every ID", () => {
+    updateCategories("J1939,bg-lime-600,0x18000000-0x18FFFFFF");
+    expect(determineCategory("0x18FEF100")).toBe("J1939");
+  });
+
+  it("uses the first matching line", () => {
+    updateCategories("PDM,bg-indigo-500,0x7D1\nVCU,bg-sky-600,0x7D0-0x7D2");
+    expect(determineCategory("0x7D1")).toBe("PDM");
+    expect(determineCategory("0x7D2")).toBe("VCU");
+  });
+
+  it("puts PECAN's link rows in LINK", () => {
+    updateCategories(DEFAULT_CATEGORY_CONFIG);
+    expect(determineCategory("__car_link__")).toBe(LINK_CATEGORY.name);
+    expect(determineCategory("__link_throughput__")).toBe(LINK_CATEGORY.name);
+    expect(getCategoryColor(LINK_CATEGORY.name)).toBe(LINK_CATEGORY.color);
+  });
+
+  it("sorts in config order, then LINK, then uncategorised", () => {
+    updateCategories("B,bg-red-500,2\nA,bg-sky-500,1");
+    expect(getCategoryRank("B")).toBe(0);
+    expect(getCategoryRank("A")).toBe(1);
+    expect(getCategoryRank(LINK_CATEGORY.name)).toBe(2);
+    expect(getCategoryRank(DEFAULT_CATEGORY.name)).toBe(3);
+  });
+
+  it("groups the team DBC's messages by default", () => {
+    updateCategories(DEFAULT_CATEGORY_CONFIG);
+    const expected: Record<string, string> = {
+      "0x067": "STEERING",
+      "0x0A5": "INVERTER",
+      "0x0C0": "INV CMD",
+      "0x202": "BMS",
+      "0x425": "BMS",
+      "0x3E9": "ACCU",
+      "0x424": "ACCU",
+      "0x1806E5F4": "CHARGER",
+      "0x7D0": "VCU",
+      "0x7D2": "VCU",
+      "0x7D4": "PDM",
+      "0x7E0": "SENSORS",
+      "0x7E9": "IMU",
+      "0x7E6": "APPS CAL",
+      "0x4B0": "BASE",
+    };
+    for (const [id, name] of Object.entries(expected)) {
+      expect(determineCategory(id), id).toBe(name);
+    }
+  });
+
+  describe("saving", () => {
+    afterEach(() => {
+      localStorage.clear();
+      updateCategories(DEFAULT_CATEGORY_CONFIG);
+    });
+
+    it("keeps an edit in this browser", () => {
+      saveCategories("MINE,bg-pink-600,1");
+      expect(localStorage.getItem("pecan:categories")).toBe("MINE,bg-pink-600,1");
+      expect(getAllCategoryNames()).toEqual(["MINE"]);
+    });
+
+    it("forgets the saved copy when it matches the defaults", () => {
+      saveCategories("MINE,bg-pink-600,1");
+      saveCategories(DEFAULT_CATEGORY_CONFIG);
+      expect(localStorage.getItem("pecan:categories")).toBeNull();
+      expect(getCategoryConfigString()).toBe(DEFAULT_CATEGORY_CONFIG);
+    });
   });
 });

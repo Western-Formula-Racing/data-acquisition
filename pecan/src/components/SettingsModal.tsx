@@ -15,7 +15,7 @@ import { loadPinnedSensors, savePinnedSensors, type CommsSensorConfig } from "./
 import { Plus, X, Activity, Usb, Unplug, Save, Terminal, Info } from "lucide-react";
 import { serialService } from "../services/SerialService";
 import { useRemoteConfig } from "../lib/useRemoteConfig";
-import { getCategoryConfigString, updateCategories } from "../config/categories";
+import { DEFAULT_CATEGORY_CONFIG, getAllCategoryNames, getCategoryColor, getCategoryConfigString, saveCategories, useCategoriesVersion } from "../config/categories";
 import { useSerialStatus } from "../lib/useSerialStatus";
 import NotNotGame from "./NotNotGame";
 import { useDataStoreControls } from "../lib/useDataStore";
@@ -86,6 +86,20 @@ async function uploadFileToCache(file: File) {
     } catch (error) {
         console.error("[uploadFileToCache] Error saving to localStorage:", error);
     }
+}
+
+/** The current groups in their colours, so a typo in a colour shows before it reaches the Dashboard. */
+function CategoryPreview() {
+    useCategoriesVersion();
+    return (
+        <div className="flex flex-wrap gap-1.5 mb-3">
+            {getAllCategoryNames().map((name) => (
+                <span key={name} className={`px-2 py-0.5 rounded text-[11px] font-bold text-white ${getCategoryColor(name)}`}>
+                    {name}
+                </span>
+            ))}
+        </div>
+    );
 }
 
 function CommsSensorPicker() {
@@ -210,7 +224,7 @@ function SettingsModal({ isOpen, onClose, bannerApi, initialTab = "general" }: R
     const handleSaveCategory = async () => {
         setIsSavingCategory(true);
         try {
-            updateCategories(categoryText);
+            saveCategories(categoryText);
 
             if (session?.user) {
                 const currentConfig = await loadConfig();
@@ -660,20 +674,32 @@ function SettingsModal({ isOpen, onClose, bannerApi, initialTab = "general" }: R
 
                             {/* Category Configuration Area */}
                             <div className="w-full rounded-lg text-white bg-option p-4">
-                                <div className="flex justify-between items-center mb-2">
-                                    <span className="text-sm font-medium block">Category Configuration</span>
-                                    <Button
-                                        onClick={handleSaveCategory}
-                                        variant="primary"
-                                        disabled={isSavingCategory}
-                                        className="flex items-center gap-1.5 py-1 px-3 text-sm h-8"
-                                    >
-                                        <Save className="w-4 h-4" /> {isSavingCategory ? "Saving..." : "Apply & Save"}
-                                    </Button>
+                                <div className="flex justify-between items-center gap-2 mb-2">
+                                    <span className="text-sm font-medium block">Dashboard Categories</span>
+                                    <div className="flex items-center gap-2">
+                                        <Button
+                                            onClick={() => setCategoryText(DEFAULT_CATEGORY_CONFIG)}
+                                            variant="secondary"
+                                            disabled={categoryText === DEFAULT_CATEGORY_CONFIG}
+                                            className="py-1 px-3 text-sm h-8"
+                                            title="Put the team DBC's groups back in the editor. Apply to use them."
+                                        >
+                                            Defaults
+                                        </Button>
+                                        <Button
+                                            onClick={handleSaveCategory}
+                                            variant="primary"
+                                            disabled={isSavingCategory}
+                                            className="flex items-center gap-1.5 py-1 px-3 text-sm h-8"
+                                        >
+                                            <Save className="w-4 h-4" /> {isSavingCategory ? "Saving..." : "Apply"}
+                                        </Button>
+                                    </div>
                                 </div>
                                 <p className="text-gray-400 text-xs mb-3">
-                                    Format: <code>CategoryName,TailwindColorClass,MessageIDs</code> (e.g., <code>BMS,bg-orange-400,256-300</code>). Automatically synced via Firebase.
+                                    Groups CAN messages for the Dashboard's Category column. One per line: <code>Name,colour,IDs</code>, for example <code>BMS,bg-orange-600,0x202,0x425-0x427</code>. The first match wins. {session?.user ? "Saved to your account." : "Saved in this browser."}
                                 </p>
+                                <CategoryPreview />
                                 <textarea
                                     className="w-full h-32 bg-zinc-800 text-slate-300 text-xs font-mono p-3 rounded border border-gray-600 focus:border-blue-500 outline-none resize-y"
                                     value={categoryText}

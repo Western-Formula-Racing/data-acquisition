@@ -109,8 +109,22 @@ const LOCALSTORAGE_PRIORITY_KEYS = [
   "txdash:viewMode",
 ];
 
-// Frequency window in milliseconds for dashboard displays (2 seconds)
-export const FREQUENCY_WINDOW_MS = 2000;
+/** How far back getRate looks for gaps between a message's samples. */
+const RATE_LOOKBACK_MS = 10_000;
+/** A message is STOPPED after this long with nothing, or 3 of its usual gaps if longer. */
+const STOPPED_AFTER_MS = 2000;
+
+export interface MessageRate {
+  /** Messages per second, or null until there are two samples to measure. */
+  hz: number | null;
+  stopped: boolean;
+}
+
+/** "12.3 Hz", with an extra digit below 1 Hz so 0.5 Hz doesn't round to 1. */
+export function formatRate(hz: number | null): string {
+  if (hz === null) return "—";
+  return `${hz < 0.95 ? hz.toFixed(2) : hz.toFixed(1)} Hz`;
+}
 
 // Listener callback type
 type Listener = (msgID?: string) => void;
@@ -943,43 +957,34 @@ class DataStore {
   }
 
   /**
-   * Average frequency (Hz) for a msgID over the most recent windowMs.
-   * Uses binary search — no temporary array allocation.
+   * How often msgID arrives, from the gaps between its samples over the last
+   * 10 s, so a message sent every few seconds reads steadily rather than
+   * flickering to zero in a short window. Measured at `atMs` when the timeline
+   * is paused there, otherwise now.
    */
-  public getFrequency(msgID: string, windowMs: number, source: TelemetrySource = this.activeSource): number {
+  public getRate(msgID: string, atMs?: number, source: TelemetrySource = this.activeSource): MessageRate {
     const messageBuffer = this.getSourceBuffers(source).byMsgId.get(msgID);
-    if (!messageBuffer || messageBuffer.samples.length === 0) return 0;
+    const samples = messageBuffer?.samples ?? [];
+    const lastIdx = atMs === undefined ? samples.length - 1 : binarySearchFirstGte(samples, atMs + 1) - 1;
+    if (!messageBuffer || lastIdx < 0) return { hz: null, stopped: true };
 
-    const newestTimestamp = messageBuffer.samples[messageBuffer.samples.length - 1].timestamp;
-    // Live "now" is anchored to the newest sample's producer timestamp plus the
-    // wall-clock time elapsed since it arrived — i.e. liveness is measured at
-    // receipt, not against the car/ECU clock. This keeps a streaming feed from
-    // reading STOPPED when the producer's clock is skewed from the browser, while
-    // still letting the window empty (→ 0 Hz) once frames genuinely stop arriving.
-    const now = source === "replay"
-      ? newestTimestamp
-      : newestTimestamp + (Date.now() - messageBuffer.lastReceivedAt);
-    const cutoffTime = now - windowMs;
-    const startIdx   = binarySearchFirstGte(messageBuffer.samples, cutoffTime);
-    const count      = messageBuffer.samples.length - startIdx;
+    const last = samples[lastIdx].timestamp;
+    let now = atMs ?? last;
+    if (atMs === undefined && source === "live") {
+      // Anchored to when the newest frame arrived here, not the car's clock, so a
+      // skew between the two doesn't read as STOPPED while frames keep coming.
+      now = last + (Date.now() - messageBuffer.lastReceivedAt);
+    }
 
-    return count / (windowMs / 1000);
-  }
+    let firstIdx = binarySearchFirstGte(samples, last - RATE_LOOKBACK_MS);
+    if (firstIdx === lastIdx && lastIdx > 0) firstIdx = lastIdx - 1;
+    const gaps = lastIdx - firstIdx;
+    const period = gaps > 0 ? (last - samples[firstIdx].timestamp) / gaps : 0;
 
-  /**
-   * Average frequency (Hz) anchored to an explicit end time.
-   * Uses binary search — no temporary array allocation.
-   */
-  public getFrequencyAt(msgID: string, windowMs: number, endTimeMs: number, source: TelemetrySource = this.activeSource): number {
-    const messageBuffer = this.getSourceBuffers(source).byMsgId.get(msgID);
-    if (!messageBuffer || messageBuffer.samples.length === 0) return 0;
-
-    const cutoffTime      = endTimeMs - windowMs;
-    const startIdx        = binarySearchFirstGte(messageBuffer.samples, cutoffTime);
-    const endIdx          = binarySearchFirstGte(messageBuffer.samples, endTimeMs + 1);
-    const samplesInWindow = endIdx - startIdx;
-
-    return samplesInWindow / (windowMs / 1000);
+    return {
+      hz: period > 0 ? 1000 / period : null,
+      stopped: now - last > Math.max(STOPPED_AFTER_MS, 3 * period),
+    };
   }
 
   /**

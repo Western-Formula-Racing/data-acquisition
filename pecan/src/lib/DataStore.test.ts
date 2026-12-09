@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { dataStore, FREQUENCY_WINDOW_MS } from './DataStore';
+import { dataStore, formatRate } from './DataStore';
 
 describe('DataStore', () => {
   beforeEach(() => {
@@ -12,123 +12,90 @@ describe('DataStore', () => {
     vi.useRealTimers();
   });
 
-  it('should calculate frequency correctly for a single message', () => {
-    const now = Date.now();
-    vi.setSystemTime(now);
-
-    const msgID = '0x100';
-    
-    // Ingest 5 messages over 1 second
-    for (let i = 0; i < 5; i++) {
-      vi.setSystemTime(now + i * 200);
+  /** Ingests one frame of msgID every `everyMs`, received as it's stamped. */
+  function send(msgID: string, start: number, count: number, everyMs: number, skewMs = 0) {
+    for (let i = 0; i < count; i++) {
+      vi.setSystemTime(start + i * everyMs);
       dataStore.ingestMessage({
         msgID,
         messageName: 'TestMsg',
         data: {},
         rawData: '00',
-        timestamp: now + i * 200
+        timestamp: start + i * everyMs - skewMs,
       });
     }
+  }
 
-    // At t=800ms, we have 5 samples in the last 2000ms
-    // Frequency = 5 / 2.0 = 2.5 Hz (Wait, the window is 2000ms)
-    // Actually, at t=800ms, the window [t-2000, t] is [-1200, 800].
-    // It contains all 5 samples.
-    // getFrequency(msgID, 2000) should return 5 / 2.0 = 2.5 Hz.
-    
-    const hz = dataStore.getFrequency(msgID, FREQUENCY_WINDOW_MS);
-    expect(hz).toBe(2.5);
-  });
-
-  it('should return 0.0 Hz when no messages are received', () => {
-    expect(dataStore.getFrequency('non-existent', FREQUENCY_WINDOW_MS)).toBe(0.0);
-  });
-
-  it('should drop old samples outside the window', () => {
+  it('measures the rate from the gaps between frames', () => {
     const now = Date.now();
-    vi.setSystemTime(now);
-
-    const msgID = '0x200';
-    
-    // Send 10 messages at 10Hz (every 100ms)
-    for (let i = 0; i < 10; i++) {
-        vi.setSystemTime(now + i * 100);
-        dataStore.ingestMessage({
-          msgID,
-          messageName: 'TestMsg',
-          data: {},
-          rawData: '00',
-          timestamp: now + i * 100
-        });
-    }
-
-    // At t=900ms, freq is 10 samples / 2s = 5.0 Hz
-    expect(dataStore.getFrequency(msgID, FREQUENCY_WINDOW_MS)).toBe(5.0);
-
-    // Advance time by 3 seconds (t=3900ms)
-    // The window [1900, 3900] contains 0 samples (last one was at 900)
-    vi.setSystemTime(now + 3900);
-    expect(dataStore.getFrequency(msgID, FREQUENCY_WINDOW_MS)).toBe(0.0);
+    send('0x100', now, 5, 200);
+    expect(dataStore.getRate('0x100')).toEqual({ hz: 5, stopped: false });
   });
 
-  it('reports live frequency when producer timestamps lag the browser clock (clock skew)', () => {
-    // Regression: the car/ECU stamps frames with its own absolute epoch-ms clock.
-    // If that clock runs behind this browser by more than the freshness window,
-    // every frame is >2s "old" by wall clock even though data is streaming live.
-    const browserNow = Date.now();
-    const SKEW = 30_000; // car clock is 30s behind the browser
-    const msgID = '0xSKEW';
-
-    // 5 frames arriving in real time, each carrying a producer timestamp 30s in the past.
-    for (let i = 0; i < 5; i++) {
-      vi.setSystemTime(browserNow + i * 200);        // wall-clock receipt time
-      dataStore.ingestMessage({
-        msgID,
-        messageName: 'Skewed',
-        data: {},
-        rawData: '00',
-        timestamp: browserNow + i * 200 - SKEW,      // producer clock, lagging
-      });
-    }
-
-    // Frames are flowing → must read as live, not STOPPED (hz 0).
-    expect(dataStore.getFrequency(msgID, FREQUENCY_WINDOW_MS)).toBeGreaterThan(0);
+  it('reports a message that never arrived as stopped', () => {
+    expect(dataStore.getRate('non-existent')).toEqual({ hz: null, stopped: true });
   });
 
-  it('still reports STOPPED (0 Hz) when a skewed feed genuinely stops', () => {
-    const browserNow = Date.now();
-    const SKEW = 30_000;
-    const msgID = '0xSKEWSTOP';
-
-    for (let i = 0; i < 5; i++) {
-      vi.setSystemTime(browserNow + i * 200);
-      dataStore.ingestMessage({
-        msgID,
-        messageName: 'Skewed',
-        data: {},
-        rawData: '00',
-        timestamp: browserNow + i * 200 - SKEW,
-      });
-    }
-
-    // No new frames for 3 wall-clock seconds — the feed has truly stopped.
-    vi.setSystemTime(browserNow + 800 + 3000);
-    expect(dataStore.getFrequency(msgID, FREQUENCY_WINDOW_MS)).toBe(0);
-  });
-
-  it('should handle multiple message IDs independently', () => {
+  it('holds a steady rate for a message sent every 2 s', () => {
+    // Counting frames in a 2 s window flickered this between 0.5 Hz and STOPPED.
     const now = Date.now();
-    vi.setSystemTime(now);
+    send('0x200', now, 5, 2000);
+    for (const wait of [0, 500, 1000, 1500, 1999, 3000, 5900]) {
+      vi.setSystemTime(now + 8000 + wait);
+      expect(dataStore.getRate('0x200')).toEqual({ hz: 0.5, stopped: false });
+    }
+  });
 
-    dataStore.ingestMessage({ msgID: 'A', messageName: 'A', data: {}, rawData: '00', timestamp: now });
-    dataStore.ingestMessage({ msgID: 'A', messageName: 'A', data: {}, rawData: '00', timestamp: now + 500 });
-    
-    dataStore.ingestMessage({ msgID: 'B', messageName: 'B', data: {}, rawData: '00', timestamp: now });
+  it('reads as stopped after 3 missed gaps, or 2 s for fast messages', () => {
+    const now = Date.now();
+    send('SLOW', now, 3, 2000);
+    send('FAST', now + 4000, 10, 100);
+    vi.setSystemTime(now + 4000 + 6001);
+    expect(dataStore.getRate('SLOW').stopped).toBe(true);
+    vi.setSystemTime(now + 4900 + 1999);
+    expect(dataStore.getRate('FAST').stopped).toBe(false);
+    vi.setSystemTime(now + 4900 + 2001);
+    expect(dataStore.getRate('FAST')).toEqual({ hz: 10, stopped: true });
+  });
 
-    vi.setSystemTime(now + 1000);
+  it('has no rate after a single frame', () => {
+    const now = Date.now();
+    send('ONCE', now, 1, 0);
+    expect(dataStore.getRate('ONCE')).toEqual({ hz: null, stopped: false });
+    vi.setSystemTime(now + 2001);
+    expect(dataStore.getRate('ONCE').stopped).toBe(true);
+  });
 
-    expect(dataStore.getFrequency('A', 2000)).toBe(1.0); // 2 samples / 2s
-    expect(dataStore.getFrequency('B', 2000)).toBe(0.5); // 1 sample / 2s
+  it('reports a live rate when producer timestamps lag the browser clock (clock skew)', () => {
+    // The car stamps frames with its own clock. If it runs behind this browser,
+    // every frame looks old by wall clock even though data is streaming live.
+    const now = Date.now();
+    send('0xSKEW', now, 5, 200, 30_000);
+    expect(dataStore.getRate('0xSKEW')).toEqual({ hz: 5, stopped: false });
+  });
+
+  it('still reports STOPPED when a skewed feed genuinely stops', () => {
+    const now = Date.now();
+    send('0xSKEWSTOP', now, 5, 200, 30_000);
+    vi.setSystemTime(now + 800 + 3000);
+    expect(dataStore.getRate('0xSKEWSTOP').stopped).toBe(true);
+  });
+
+  it('measures the rate at a paused cursor', () => {
+    const now = Date.now();
+    send('P', now, 5, 200);
+    send('P', now + 10_000, 5, 1000);
+    expect(dataStore.getRate('P', now + 900)).toEqual({ hz: 5, stopped: false });
+    expect(dataStore.getRate('P', now + 5000).stopped).toBe(true);
+    expect(dataStore.getRate('P', now + 14_000)).toEqual({ hz: 1, stopped: false });
+    expect(dataStore.getRate('P', now - 1)).toEqual({ hz: null, stopped: true });
+  });
+
+  it('formats rates with an extra digit below 1 Hz', () => {
+    expect(formatRate(null)).toBe('—');
+    expect(formatRate(0.5)).toBe('0.50 Hz');
+    expect(formatRate(1)).toBe('1.0 Hz');
+    expect(formatRate(98.76)).toBe('98.8 Hz');
   });
 
   it('should return latest sample at or before cursor time', () => {

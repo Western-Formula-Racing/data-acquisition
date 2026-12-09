@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, Flag, FolderOpen, Pause, Play, Radio } from "lucide-react";
 import { isViewerOnly } from "../lib/baseStation";
 import { useTimeline } from "../context/TimelineContext";
 import { dataStore, type TelemetrySample } from "../lib/DataStore";
@@ -6,7 +7,7 @@ import { coldStore } from "../lib/ColdStore";
 import type { ReplayFrame, ReplayPlotLayout } from "../types/replay";
 import { parseReplayFile, REPLAY_FRAME_HARD_CAP } from "../utils/replayParser";
 import { serializePecanV2 } from "../utils/pecanSerializer";
-import { getActiveDbcText, setActiveDbcText, usingCachedDBC } from "../utils/canProcessor";
+import { getActiveDbcSignals, getActiveDbcText, getValueDefs, setActiveDbcText, usingCachedDBC, type DbcSignalRef } from "../utils/canProcessor";
 import { useMessageHistory } from "../lib/useDataStore";
 import ReplayImportClipModal from "./ReplayImportClipModal";
 
@@ -15,11 +16,50 @@ interface TimelineBarProps {
 }
 
 const TIMELINE_COLLAPSED_KEY = "pecan:timeline:collapsed";
+const PLAYBACK_SPEEDS = [0.5, 1, 2, 4];
 
-const STATE_SIGNALS: Array<{ msgID: string; signalName: string; color: string; label: string }> = [
-  { msgID: "0x7D2", signalName: "State",      color: "#60a5fa", label: "VCU State" },
-  { msgID: "0x420", signalName: "PackStatus", color: "#f97316", label: "PackStatus" },
+type LaneSignal = { msgID: string; signalName: string };
+
+/** Car states drawn as coloured bands under the timeline. */
+const STATE_LANES: Array<{ label: string; title: string; candidates: LaneSignal[] }> = [
+  { label: "VCU", title: "VCU state", candidates: [{ msgID: "0x7D2", signalName: "State" }] },
+  {
+    label: "BMS",
+    title: "BMS state",
+    // The team DBC moved it to 0x425; older DBCs have it in 0x420.
+    candidates: [
+      { msgID: "0x425", signalName: "BMS_State" },
+      { msgID: "0x420", signalName: "PackStatus" },
+    ],
+  },
 ];
+
+/** The first of a lane's signals that the loaded DBC has. */
+function resolveLane(candidates: LaneSignal[], signals: DbcSignalRef[]): LaneSignal | null {
+  return candidates.find((c) => signals.some((s) => s.msgID === c.msgID && s.signalName === c.signalName)) ?? null;
+}
+
+const STATE_FALLBACK_COLORS = ["#64748b", "#0ea5e9", "#a855f7", "#14b8a6", "#f472b6", "#eab308"];
+
+/** Red for faults, amber on the way to driving, green when driving or HV is active. */
+function stateColor(name: string, value: number): string {
+  const n = name.toUpperCase();
+  if (/FAULT|ERROR/.test(n)) return "#ef4444";
+  if (/PRECHARG|STARTUP/.test(n)) return "#f59e0b";
+  if (/DRIVE|ACTIVE/.test(n)) return "#22c55e";
+  if (/CHARG/.test(n)) return "#0ea5e9";
+  if (/BALANC/.test(n)) return "#a855f7";
+  if (/START|IDLE/.test(n)) return "#64748b";
+  return STATE_FALLBACK_COLORS[Math.abs(Math.trunc(value)) % STATE_FALLBACK_COLORS.length];
+}
+
+interface StateSegment {
+  value: number;
+  name: string;
+  color: string;
+  startMs: number;
+  endMs: number;
+}
 
 function formatClock(ts: number): string {
   const d = new Date(ts);
@@ -75,7 +115,7 @@ function formatDuration(ms: number): string {
   if (hours > 0) {
     return `${hours}h ${minutes}m ${seconds}s`;
   }
-  return `${minutes}m ${seconds}s`;
+  return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
 }
 
 function parseCanIdToNumber(msgID: string): number {
@@ -126,6 +166,11 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
     deleteCheckpoint,
     clearCheckpoints,
     jumpToCheckpoint,
+    playing,
+    playbackSpeed,
+    play,
+    pause,
+    setPlaybackSpeed,
     replaySession,
     windowMs,
     isColdLoading,
@@ -249,52 +294,39 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
     });
   }, [hasData, sliderMin, sliderMax, clipModeEnabled]);
 
-  // VCU State + PackStatus transitions for timeline overlay.
-  // This strip visualizes the whole collection window, so it must NOT clip at
-  // the scrub cursor (followCursor: false).
-  const vcuStateHistory  = useMessageHistory(STATE_SIGNALS[0].msgID, undefined, { followCursor: false });
-  const packStatusHistory = useMessageHistory(STATE_SIGNALS[1].msgID, undefined, { followCursor: false });
+  // The state bands cover the whole timeline, so they don't stop at the cursor (followCursor: false).
+  const dbcSignals = getActiveDbcSignals();
+  const laneSignals = useMemo(
+    () => STATE_LANES.map((lane) => resolveLane(lane.candidates, dbcSignals)),
+    [dbcSignals]
+  );
+  const lane0History = useMessageHistory(laneSignals[0]?.msgID ?? "", undefined, { followCursor: false });
+  const lane1History = useMessageHistory(laneSignals[1]?.msgID ?? "", undefined, { followCursor: false });
 
-  const stateTransitions = useMemo(() => {
+  const stateBands = useMemo(() => {
     if (!hasData || durationMs <= 0) return [];
-    const start = collectionStartMs ?? 0;
-    const histories = [vcuStateHistory, packStatusHistory];
-    const out: Array<{
-      key: string;
-      pct: number;
-      direction: "up" | "down";
-      value: number;
-      color: string;
-      label: string;
-      timeMs: number;
-      lane: number;
-    }> = [];
-    histories.forEach((history, laneIdx) => {
-      const meta = STATE_SIGNALS[laneIdx];
-      let prev: number | null = null;
-      for (const sample of history) {
-        const sig = sample.data[meta.signalName];
-        if (!sig) continue;
-        const v = sig.sensorReading;
-        if (prev !== null && v !== prev) {
-          if (sample.timestamp >= sliderMin && sample.timestamp <= sliderMax) {
-            out.push({
-              key: `${meta.msgID}-${sample.timestamp}-${v}`,
-              pct: Math.max(0, Math.min(100, ((sample.timestamp - start) / durationMs) * 100)),
-              direction: v > prev ? "up" : "down",
-              value: v,
-              color: meta.color,
-              label: meta.label,
-              timeMs: sample.timestamp,
-              lane: laneIdx,
-            });
-          }
-        }
-        prev = v;
+    const histories = [lane0History, lane1History];
+    return STATE_LANES.flatMap((lane, laneIdx) => {
+      const signal = laneSignals[laneIdx];
+      if (!signal) return [];
+      const names = getValueDefs(signal.signalName);
+      const segments: StateSegment[] = [];
+      for (const sample of histories[laneIdx]) {
+        const value = sample.data[signal.signalName]?.sensorReading;
+        if (value === undefined) continue;
+        const last = segments[segments.length - 1];
+        if (last?.value === value) continue;
+        if (last) last.endMs = sample.timestamp;
+        const name = names?.[value] ?? String(value);
+        segments.push({ value, name, color: stateColor(name, value), startMs: sample.timestamp, endMs: sliderMax });
       }
+      const visible = segments.filter((seg) => seg.endMs > sliderMin && seg.startMs < sliderMax);
+      return visible.length > 0 ? [{ ...lane, segments: visible }] : [];
     });
-    return out;
-  }, [vcuStateHistory, packStatusHistory, hasData, durationMs, collectionStartMs, sliderMin, sliderMax]);
+  }, [lane0History, lane1History, laneSignals, hasData, durationMs, sliderMin, sliderMax]);
+
+  const pctOf = (timeMs: number) =>
+    durationMs > 0 ? Math.max(0, Math.min(100, ((timeMs - sliderMin) / durationMs) * 100)) : 0;
 
   const checkpointPercents = useMemo(() => {
     if (!hasData || durationMs <= 0) return [];
@@ -370,7 +402,6 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
   }, [source, mode, latestLiveDataMs, collectionEndMs]);
 
   const hasLiveTail = liveTailMs > 0;
-  const isAtCurrentLiveTime = source === "live" && mode === "live";
 
   const handleExportStartChange = (value: number) => {
     if (!hasData || !clipModeEnabled || exportEndMs === null) return;
@@ -531,67 +562,86 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
     localStorage.setItem(TIMELINE_COLLAPSED_KEY, String(collapsed));
   }, [collapsed]);
 
-  const header = (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div>
-        <h3 className="app-submenu-title">TIMELINE</h3>
-        <p className="text-xs text-slate-300 font-mono tracking-normal">
-          {hasData
-            ? `Span: ${formatDuration(durationMs)} (${formatClock(sliderMin)} to ${formatClock(
-                sliderMax
-              )})`
-            : "Waiting for telemetry data..."}
-        </p>
-      </div>
-      <div className="flex items-center gap-2">
-        <span
-          className={`timeline-chip ${
-            source === "replay" ? "timeline-chip-paused" : "timeline-chip-live"
-          }`}
-        >
-          {source === "replay" ? "REPLAY" : "LIVE SOURCE"}
-        </span>
-        <span
-          className={`timeline-chip ${
-            mode === "live"
-              ? "timeline-chip-live"
-              : "timeline-chip-paused"
-          }`}
-        >
-          {mode === "live" ? "LIVE" : "PAUSED"}
-        </span>
-        {hasLiveTail && (
-          <span className="timeline-chip timeline-chip-paused">
-            +{formatDuration(liveTailMs)} new
-          </span>
-        )}
-        <button
-          type="button"
-          className="trace-btn trace-btn-subtle !text-[10px] !px-2 !py-1"
-          onClick={() => setCollapsed((prev) => !prev)}
-        >
-          Collapse ▲
-        </button>
-      </div>
-    </div>
-  );
+  const isAtLive = source === "live" && mode === "live";
+  const behindLiveMs =
+    source === "live" && mode === "paused" && latestLiveDataMs !== null
+      ? Math.max(0, latestLiveDataMs - sliderValue)
+      : 0;
+  const cursorStates = stateBands.map((band) => ({
+    ...band,
+    current:
+      band.segments.find((seg) => seg.startMs <= sliderValue && sliderValue < seg.endMs) ??
+      band.segments[band.segments.length - 1],
+  }));
+
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const fileMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!fileMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!fileMenuRef.current?.contains(e.target as Node)) setFileMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [fileMenuOpen]);
+
+  const handleClearCheckpoints = () => {
+    const count = checkpoints.length;
+    const what = count === 1 ? "the checkpoint" : `all ${count} checkpoints`;
+    if (window.confirm(`Delete ${what}? This can't be undone.`)) clearCheckpoints();
+  };
+
+  const startClip = () => {
+    if (!hasData) return;
+    setClipModeEnabled(true);
+    setExportStartMs(sliderMin);
+    setExportEndMs(sliderMax);
+    // Stop following live, so the range holds still while the handles move.
+    seek(sliderValue);
+  };
+
+  const cancelClip = () => {
+    setClipModeEnabled(false);
+    setExportStartMs(null);
+    setExportEndMs(null);
+  };
 
   if (collapsed) {
     return (
-      <div className="sticky top-0 z-20 mb-2 flex justify-end">
-        <button
-          type="button"
-          className={`trace-btn trace-btn-subtle !text-[10px] !px-2 !py-1 ${mode === "paused" ? "animate-blink" : ""}`}
-          onClick={() => setCollapsed(false)}
-        >
-          TIMELINE ▼
+      <div className="sticky top-0 z-20 mb-2 flex justify-end items-center gap-2">
+        {source === "live" && mode === "paused" && (
+          <button type="button" className="tl-btn tl-btn-live" onClick={goLive}>
+            <Radio className="w-3.5 h-3.5" /> Go live
+          </button>
+        )}
+        <button type="button" className="tl-btn" onClick={() => setCollapsed(false)} title="Show the timeline">
+          {isAtLive || !hasData
+            ? "Timeline"
+            : `${playing ? "Playing" : "Paused"} at ${formatClock(sliderValue)}`}
+          <ChevronDown className="w-3.5 h-3.5" />
         </button>
       </div>
     );
   }
 
+  const fileMenuItem = (label: string, detail: string, onClick: () => void, disabled = false) => (
+    <button
+      type="button"
+      role="menuitem"
+      className="tl-menu-item"
+      disabled={disabled}
+      onClick={() => {
+        setFileMenuOpen(false);
+        onClick();
+      }}
+    >
+      {label}
+      <small>{detail}</small>
+    </button>
+  );
+
   return (
-    <div className="timeline-box bg-data-module-bg/92 rounded-md p-2.5 mb-2 border border-white/10 sticky top-0 z-20 backdrop-blur-[1px]">
+    <div className="timeline-box bg-data-module-bg rounded-md p-2.5 mb-2 border-[1px] border-white/10 sticky top-0 z-20 shadow-lg shadow-black/30">
       {pendingClipImport && (
         <ReplayImportClipModal
           frames={pendingClipImport.frames}
@@ -611,7 +661,7 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
       )}
       {importNotice && (
         <div
-          className={`flex items-center gap-2 mb-1.5 rounded px-2.5 py-1 text-[11px] border ${
+          className={`flex items-center gap-2 mb-1.5 rounded px-2.5 py-1 text-[11px] border-[1px] ${
             importNotice.kind === "error"
               ? "bg-red-500/15 border-red-400/40 text-red-300"
               : "bg-sky-500/15 border-sky-400/40 text-sky-200"
@@ -629,7 +679,7 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
         </div>
       )}
       {coldWarning && (
-        <div className="flex items-center gap-2 mb-1.5 rounded bg-amber-500/15 border border-amber-400/40 px-2.5 py-1 text-[11px] text-amber-300">
+        <div className="flex items-center gap-2 mb-1.5 rounded bg-amber-500/15 border-[1px] border-amber-400/40 px-2.5 py-1 text-[11px] text-amber-300">
           <span className="flex-1">⚠ {coldWarning}</span>
           <button
             type="button"
@@ -643,93 +693,133 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
       )}
       {/* It suggests changing browser, but plain HTTP is the cause on a base station. */}
       {showColdStoreSupportHint && !isViewerOnly() && (
-        <div className="mb-1.5 rounded border border-sky-400/35 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-200">
+        <div className="mb-1.5 rounded border-[1px] border-sky-400/35 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-200">
           Cold-store persistence is unavailable in this browser/session. Timeline history and replay import features may be limited.
           For best long-session history, use a Chromium-based browser.
         </div>
       )}
-      {header}
 
-      <div className="flex items-center gap-1.5 mt-1.5 mb-1.5 flex-wrap">
-        {source === "live" && (
-          <button
-            type="button"
-            className="trace-btn trace-btn-primary !text-[10px] !px-2 !py-1"
-            onClick={goLive}
-            disabled={!hasData || isAtCurrentLiveTime}
-          >
-            Return to Live
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span
+          className="tl-text mr-1 text-xs font-bold uppercase tracking-wider"
+          title={hasData ? `${formatDuration(durationMs)} recorded, ${formatClock(sliderMin)} to ${formatClock(sliderMax)}` : undefined}
+        >
+          Timeline
+        </span>
+
+        {isAtLive ? (
+          <button type="button" className="tl-btn tl-btn-icon" onClick={() => seek(sliderValue)} disabled={!hasData} title="Pause here" aria-label="Pause">
+            <Pause className="w-3.5 h-3.5" />
+          </button>
+        ) : playing ? (
+          <button type="button" className="tl-btn tl-btn-icon" onClick={pause} title="Pause" aria-label="Pause">
+            <Pause className="w-3.5 h-3.5" />
+          </button>
+        ) : (
+          <button type="button" className="tl-btn tl-btn-icon" onClick={play} disabled={!hasData} title="Play from here" aria-label="Play">
+            <Play className="w-3.5 h-3.5" />
           </button>
         )}
+        {!isAtLive && (
+          <select
+            className="tl-select"
+            value={playbackSpeed}
+            onChange={(e) => setPlaybackSpeed(Number(e.target.value))}
+            aria-label="Playback speed"
+            title="Playback speed"
+          >
+            {PLAYBACK_SPEEDS.map((speed) => (
+              <option key={speed} value={speed}>{speed}×</option>
+            ))}
+          </select>
+        )}
+
+        {source === "live" && (isAtLive ? (
+          <span className="tl-live-pill" title="Showing data as it arrives">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" /> LIVE
+          </span>
+        ) : (
+          <button type="button" className="tl-btn tl-btn-live" onClick={goLive} disabled={!hasData} title="Jump to the newest data and follow it">
+            <Radio className="w-3.5 h-3.5" /> Go live
+          </button>
+        ))}
         {source === "replay" && replaySession && (
-          <button
-            type="button"
-            className="trace-btn trace-btn-danger !text-[10px] !px-2 !py-1"
-            onClick={clearReplaySession}
-          >
-            Unmount Replay
-          </button>
+          <>
+            <span className="text-xs text-sky-300 truncate max-w-[14rem]" title={replaySession.fileName}>
+              Replay: {replaySession.fileName}
+            </span>
+            <button type="button" className="tl-btn" onClick={clearReplaySession} title="Close the recording and go back to live">
+              Close replay
+            </button>
+          </>
         )}
-        <button
-          type="button"
-          className="trace-btn trace-btn-success !text-[10px] !px-2 !py-1"
-          onClick={() => addCheckpoint()}
-          disabled={!hasData}
-        >
-          Add Checkpoint
-        </button>
-        <button
-          type="button"
-          className="trace-btn trace-btn-subtle !text-[10px] !px-2 !py-1"
-          onClick={clearCheckpoints}
-          disabled={checkpoints.length === 0}
-        >
-          Clear Checkpoints
-        </button>
-        <button
-          type="button"
-          className="trace-btn trace-btn-warning !text-[10px] !px-2 !py-1"
-          onClick={() => {
-            if (!hasData) return;
-            if (!clipModeEnabled) {
-              setClipModeEnabled(true);
-              setExportStartMs(sliderMin);
-              setExportEndMs(sliderMax);
-              seek(sliderValue);
-              return;
-            }
 
-            setClipModeEnabled(false);
-            setExportStartMs(null);
-            setExportEndMs(null);
-          }}
-          disabled={!hasData}
-          title={clipModeEnabled ? "Reset clip and hide bounds" : "Enable clip range handles"}
-        >
-          {clipModeEnabled ? "Reset Clip" : "Set Clip"}
-        </button>
-        <button
-          type="button"
-          className="trace-btn trace-btn-primary !text-[10px] !px-2 !py-1"
-          onClick={handleExportPecan}
-          disabled={!hasData || isExporting}
-          title="Export hot + cold store history as .pecan session file"
-        >
-          {isExporting ? "Exporting…" : "Export .pecan"}
-        </button>
+        <span className="tl-text text-xs font-mono tracking-normal">
+          {hasData ? formatClock(sliderValue) : "Waiting for data…"}
+          {behindLiveMs >= 1000 && <span className="tl-muted"> · {formatDuration(behindLiveMs)} behind live</span>}
+        </span>
+        {cursorStates.map((band) => band.current && (
+          <span key={band.label} className="tl-text inline-flex items-center gap-1 text-[11px]" title={band.title}>
+            <span className="w-2 h-2 rounded-full" style={{ background: band.current.color }} />
+            {band.label} {band.current.name}
+          </span>
+        ))}
         {isColdLoading && (
-          <span className="text-[10px] text-sky-400 animate-pulse" title="Loading cold history…">
-            Loading cold…
+          <span className="text-[10px] text-sky-400 animate-pulse" title="Loading older data from this browser's storage">
+            Loading…
           </span>
         )}
-        <button
-          type="button"
-          className="trace-btn trace-btn-primary !text-[10px] !px-2 !py-1"
-          onClick={() => replayFileInputRef.current?.click()}
-          disabled={isImportingReplay}
-        >
-          {isImportingReplay ? "Importing..." : "Import .pecan"}
-        </button>
+
+        <div className="ml-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            className="tl-btn"
+            onClick={() => addCheckpoint()}
+            disabled={!hasData}
+            title="Mark the cursor's time, to come back to"
+          >
+            <Flag className="w-3.5 h-3.5" /> Checkpoint
+          </button>
+          <div className="relative" ref={fileMenuRef}>
+            <button
+              type="button"
+              className="tl-btn"
+              onClick={() => setFileMenuOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={fileMenuOpen}
+            >
+              <FolderOpen className="w-3.5 h-3.5" /> {isImportingReplay ? "Opening…" : isExporting ? "Saving…" : "File"}
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+            {fileMenuOpen && (
+              <div className="tl-menu" role="menu">
+                {fileMenuItem(
+                  "Save the timeline",
+                  "Everything on it as a .pecan file, with checkpoints and plots.",
+                  () => void handleExportPecan(),
+                  !hasData || isExporting
+                )}
+                {fileMenuItem("Save a clip…", "Pick a stretch with the orange handles, then save it.", startClip, !hasData)}
+                {fileMenuItem(
+                  "Open a recording…",
+                  "A .pecan, CSV or BLF file, to scrub through here.",
+                  () => replayFileInputRef.current?.click(),
+                  isImportingReplay
+                )}
+                {fileMenuItem("Load plots and DBC…", "From a .pecan file, without its data.", () => configFileInputRef.current?.click())}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className="tl-btn tl-btn-icon"
+            onClick={() => setCollapsed(true)}
+            title="Hide the timeline"
+            aria-label="Hide the timeline"
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
+        </div>
         <input
           ref={replayFileInputRef}
           type="file"
@@ -738,14 +828,6 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
           onChange={handleImportReplay}
           disabled={isImportingReplay}
         />
-        <button
-          type="button"
-          className="trace-btn trace-btn-subtle !text-[10px] !px-2 !py-1"
-          onClick={() => configFileInputRef.current?.click()}
-          title="Apply plot layout & DBC from a .pecan file without loading its frames"
-        >
-          Import Config
-        </button>
         <input
           ref={configFileInputRef}
           type="file"
@@ -755,140 +837,151 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
         />
       </div>
 
-      <div className="relative pt-3 pb-0.5">
-        <div className="absolute inset-x-0 top-[13px] h-[1px] bg-white/12 rounded-full pointer-events-none" />
-        {hasData && clipModeEnabled && exportStartPct !== null && exportEndPct !== null && (
-          <div
-            className="absolute top-[9px] h-[8px] rounded bg-orange-400/30 border border-orange-300/55 pointer-events-none"
-            style={{
-              left: `${Math.min(exportStartPct, exportEndPct)}%`,
-              width: `${Math.max(1, Math.abs(exportEndPct - exportStartPct))}%`,
-            }}
-          />
-        )}
-        <input
-          type="range"
-          min={sliderMin}
-          max={Math.max(sliderMax, sliderMin + 1)}
-          value={sliderValue}
-          onChange={(e) => seek(Number(e.target.value))}
-          disabled={!hasData}
-          className="timeline-range timeline-range-trace relative z-10 w-full"
-        />
-        {clipModeEnabled && (
-          <input
-            type="range"
-            min={sliderMin}
-            max={Math.max(sliderMax, sliderMin + 1)}
-            value={exportStartMs ?? sliderMin}
-            onChange={(e) => handleExportStartChange(Number(e.target.value))}
-            disabled={!hasData}
-            step={1}
-            className="timeline-range timeline-range-clip timeline-range-clip-start absolute inset-x-0 top-0 z-20 w-full"
-          />
-        )}
-        {clipModeEnabled && (
-          <input
-            type="range"
-            min={sliderMin}
-            max={Math.max(sliderMax, sliderMin + 1)}
-            value={exportEndMs ?? sliderMax}
-            onChange={(e) => handleExportEndChange(Number(e.target.value))}
-            disabled={!hasData}
-            step={1}
-            className="timeline-range timeline-range-clip timeline-range-clip-end absolute inset-x-0 top-0 z-20 w-full"
-          />
-        )}
-        {hasData &&
-          checkpointPercents.map((checkpoint) => (
-            <button
-              key={checkpoint.id}
-              type="button"
-              className={`timeline-checkpoint timeline-checkpoint-trace absolute top-[8px] -translate-x-1/2 opacity-90 ${
-                activeCheckpointId === checkpoint.id ? "timeline-checkpoint-active" : ""
-              }`}
-              style={{ left: `${checkpoint.pct}%` }}
-              onClick={() => jumpToCheckpoint(checkpoint.id)}
-              onMouseEnter={() => setHoveredCheckpointId(checkpoint.id)}
-              onMouseLeave={() => setHoveredCheckpointId(null)}
-              title={`${checkpoint.label} (${formatClock(checkpoint.timeMs)})`}
+      <div className={stateBands.length > 0 ? "pl-9" : ""}>
+        <div className="relative pt-3 pb-0.5">
+          <div className="absolute inset-x-0 top-[13px] h-[1px] bg-white/12 rounded-full pointer-events-none" />
+          {hasData && clipModeEnabled && exportStartPct !== null && exportEndPct !== null && (
+            <div
+              className="absolute top-[9px] h-[8px] rounded bg-orange-400/30 border-[1px] border-orange-300/55 pointer-events-none"
+              style={{
+                left: `${Math.min(exportStartPct, exportEndPct)}%`,
+                width: `${Math.max(1, Math.abs(exportEndPct - exportStartPct))}%`,
+              }}
             />
-          ))}
-        {hasLiveTail && (
-          <div
-            className="absolute right-0 top-[4px] text-orange-300 text-[11px] font-mono font-bold pointer-events-none animate-pulse"
-            title="New data has arrived beyond the paused right bound. Click Return to Live to release bound."
-          >
-            {">"}
-          </div>
-        )}
-        {stateTransitions.map((t) => (
-          <div
-            key={t.key}
-            className="absolute -translate-x-1/2 pointer-events-none flex items-center gap-[1px] font-mono text-[8px] leading-none select-none"
-            style={{
-              left: `${t.pct}%`,
-              top: t.lane === 0 ? "2px" : "16px",
-              color: t.color,
-              userSelect: "none",
-              WebkitUserSelect: "none",
-            }}
-            title={`${t.label} → ${t.value} @ ${formatClock(t.timeMs)}`}
-          >
-            <span style={{ fontSize: "9px" }}>{t.direction === "up" ? "▲" : "▼"}</span>
-            <span>{t.value}</span>
+          )}
+          <input
+            type="range"
+            min={sliderMin}
+            max={Math.max(sliderMax, sliderMin + 1)}
+            value={sliderValue}
+            onChange={(e) => seek(Number(e.target.value))}
+            disabled={!hasData}
+            aria-label="Timeline position"
+            className="timeline-range timeline-range-trace relative z-10 w-full"
+          />
+          {clipModeEnabled && (
+            <input
+              type="range"
+              min={sliderMin}
+              max={Math.max(sliderMax, sliderMin + 1)}
+              value={exportStartMs ?? sliderMin}
+              onChange={(e) => handleExportStartChange(Number(e.target.value))}
+              disabled={!hasData}
+              step={1}
+              aria-label="Clip start"
+              className="timeline-range timeline-range-clip timeline-range-clip-start absolute inset-x-0 top-0 z-20 w-full"
+            />
+          )}
+          {clipModeEnabled && (
+            <input
+              type="range"
+              min={sliderMin}
+              max={Math.max(sliderMax, sliderMin + 1)}
+              value={exportEndMs ?? sliderMax}
+              onChange={(e) => handleExportEndChange(Number(e.target.value))}
+              disabled={!hasData}
+              step={1}
+              aria-label="Clip end"
+              className="timeline-range timeline-range-clip timeline-range-clip-end absolute inset-x-0 top-0 z-20 w-full"
+            />
+          )}
+          {hasData &&
+            checkpointPercents.map((checkpoint) => (
+              <button
+                key={checkpoint.id}
+                type="button"
+                className={`timeline-checkpoint timeline-checkpoint-trace absolute top-[8px] -translate-x-1/2 opacity-90 ${
+                  activeCheckpointId === checkpoint.id ? "timeline-checkpoint-active" : ""
+                }`}
+                style={{ left: `${checkpoint.pct}%` }}
+                onClick={() => jumpToCheckpoint(checkpoint.id)}
+                onMouseEnter={() => setHoveredCheckpointId(checkpoint.id)}
+                onMouseLeave={() => setHoveredCheckpointId(null)}
+                title={`${checkpoint.label} (${formatClock(checkpoint.timeMs)})`}
+              />
+            ))}
+          {hasLiveTail && (
+            <div
+              className="absolute right-0 top-[4px] text-emerald-300 text-[11px] font-mono font-bold pointer-events-none animate-pulse"
+              title="Newer data has arrived. Go live to see it."
+            >
+              {">"}
+            </div>
+          )}
+        </div>
+
+        {stateBands.map((band) => (
+          <div key={band.label} className="relative h-2 mt-1 rounded-sm bg-[var(--color-border-subtle)]">
+            <span
+              className="tl-muted absolute -left-9 -top-[3px] w-8 text-right text-[10px] font-mono leading-none"
+              title={band.title}
+            >
+              {band.label}
+            </span>
+            {band.segments.map((seg) => {
+              const left = pctOf(seg.startMs);
+              return (
+                <div
+                  key={`${band.label}-${seg.startMs}`}
+                  className="absolute inset-y-0"
+                  style={{ left: `${left}%`, width: `${Math.max(0.3, pctOf(seg.endMs) - left)}%`, background: seg.color }}
+                  title={`${band.title}: ${seg.name} (${seg.value}), ${formatClock(seg.startMs)} to ${formatClock(seg.endMs)}`}
+                />
+              );
+            })}
           </div>
         ))}
-      </div>
 
-      {tickMarks.length > 0 && (
-        <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400 font-mono tracking-normal">
-          {tickMarks.map((tick) => (
-            <span key={tick.key}>{tick.label}</span>
-          ))}
-        </div>
-      )}
-
-      <div className="mt-1.5 text-[10px] text-slate-300 font-mono tracking-normal">
-        Cursor: {hasData ? formatClock(sliderValue) : "--:--:--"}
+        {tickMarks.length > 0 && (
+          <div className="tl-muted mt-1 flex items-center justify-between text-[10px] font-mono tracking-normal">
+            {tickMarks.map((tick) => (
+              <span key={tick.key}>{tick.label}</span>
+            ))}
+          </div>
+        )}
       </div>
 
       {hasData && activeClipRange && (
-        <div className="mt-1 text-[10px] text-orange-200/90 font-mono tracking-normal">
-          Export clip: drag orange handles on the timeline. Range: {formatClockPrecise(activeClipRange.startMs)} to {formatClockPrecise(activeClipRange.endMs)}
+        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-orange-200/90">
+          <span className="font-mono">
+            Clip {formatClockPrecise(activeClipRange.startMs)} to {formatClockPrecise(activeClipRange.endMs)}
+          </span>
+          <span className="tl-muted">Drag the orange handles to change it.</span>
+          <button type="button" className="tl-btn" onClick={() => void handleExportPecan()} disabled={isExporting}>
+            {isExporting ? "Saving…" : "Save clip"}
+          </button>
+          <button type="button" className="tl-btn" onClick={cancelClip}>
+            Cancel
+          </button>
         </div>
       )}
 
       {checkpoints.length > 0 && (
-        <div className="mt-1.5 flex flex-wrap gap-1">
+        <div className="mt-1.5 flex flex-wrap items-center gap-1">
           {checkpoints.map((checkpoint) => (
             <div
               key={checkpoint.id}
-              className={`text-[10px] rounded px-1.5 py-1 flex items-center gap-1 border ${
-                activeCheckpointId === checkpoint.id
-                  ? "timeline-checkpoint-chip-active"
-                  : "bg-white/5 text-slate-300 border-white/10"
-              }`}
+              className={`tl-btn !px-1.5 gap-1 ${activeCheckpointId === checkpoint.id ? "timeline-checkpoint-chip-active" : ""}`}
               onMouseEnter={() => setHoveredCheckpointId(checkpoint.id)}
               onMouseLeave={() => setHoveredCheckpointId(null)}
             >
-              <button
-                type="button"
-                onClick={() => jumpToCheckpoint(checkpoint.id)}
-                className={`font-medium ${activeCheckpointId === checkpoint.id ? "text-white" : "hover:text-white"}`}
-              >
-                {checkpoint.label} @ {formatClock(checkpoint.timeMs)}
+              <button type="button" onClick={() => jumpToCheckpoint(checkpoint.id)} title="Go to this checkpoint">
+                {checkpoint.label} · {formatClock(checkpoint.timeMs)}
               </button>
               <button
                 type="button"
                 onClick={() => deleteCheckpoint(checkpoint.id)}
-                className="timeline-delete-checkpoint"
+                className="opacity-60 hover:opacity-100 px-0.5"
                 title="Delete checkpoint"
+                aria-label={`Delete ${checkpoint.label}`}
               >
-                x
+                ×
               </button>
             </div>
           ))}
+          <button type="button" className="tl-btn" onClick={handleClearCheckpoints}>
+            Clear all
+          </button>
         </div>
       )}
     </div>
