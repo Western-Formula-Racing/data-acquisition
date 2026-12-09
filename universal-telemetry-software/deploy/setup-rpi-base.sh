@@ -116,6 +116,10 @@ step "DBC"
 mkdir -p "${DEPLOY_DIR}/dbc"
 if [[ -n "${DBC_SOURCE}" ]]; then
   install -m 644 "${DBC_SOURCE}" "${DEPLOY_DIR}/dbc/active.dbc"
+  # PECAN's Settings show this name. Replacing it also drops the name of an earlier upload.
+  python3 -c 'import json, os, sys; print(json.dumps({"name": os.path.basename(sys.argv[1])}))' \
+    "${DBC_SOURCE}" > "${DEPLOY_DIR}/dbc/active.dbc.json"
+  chmod 644 "${DEPLOY_DIR}/dbc/active.dbc.json"
   echo "Installed ${DBC_SOURCE}"
 elif [[ -s "${DEPLOY_DIR}/dbc/active.dbc" ]]; then
   echo "Keeping the existing deploy/dbc/active.dbc"

@@ -4,7 +4,8 @@ import {
     DEFAULT_WS_FAILOVER_URLS,
 } from "../services/WebSocketService";
 import { forceCache, clearDbcCache } from "../utils/canProcessor";
-import { isViewerOnly } from "../lib/baseStation";
+import { getBaseStationConfig, isViewerOnly } from "../lib/baseStation";
+import { BaseStationDbcSettings } from "./BaseStationDbcSettings";
 import { useState, useEffect } from "react";
 import { Button } from "./Button";
 import { useAllSignals } from "../lib/useDataStore";
@@ -219,6 +220,8 @@ function SettingsModal({ isOpen, onClose, bannerApi }: Readonly<SettingsModalPro
 
     if (!isOpen) return null;
 
+    const baseStation = getBaseStationConfig();
+
     const handleChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -285,6 +288,11 @@ function SettingsModal({ isOpen, onClose, bannerApi }: Readonly<SettingsModalPro
                         <>
                             {/* Team DBC — internal build only */}
                             {import.meta.env.VITE_INTERNAL && <DbcSelector />}
+
+                            {/* A base station's DBC, which every device on its hotspot uses. */}
+                            {baseStation?.dbcApi && (
+                                <BaseStationDbcSettings api={baseStation.dbcApi} dbcUrl={baseStation.dbcUrl} />
+                            )}
 
                             {/* The Pi supplies the DBC and connection to viewers; only their display settings apply. */}
                             {!isViewerOnly() && (

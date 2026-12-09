@@ -3,8 +3,9 @@
 # telemetry feed, and what they need to join the network. setup-rpi-base.sh installs
 # this to /etc/wfr/hotspot-firewall.nft.
 #
-# Everything else on the Pi stays closed to them, including the status page's DBC and
-# token uploads (8080), the CAN transmit bridge (9078), and Remote Desktop (3389).
+# Everything else on the Pi stays closed to them, including the status page (8080), the
+# CAN transmit bridge (9078), and Remote Desktop (3389). PECAN on port 80 passes only the
+# status page's DBC endpoints through, so Settings can show and change the DBC.
 #
 # It also applies while wlan0 is joined to a normal Wi-Fi network. Reach the Pi over
 # Tailscale then, because that arrives on tailscale0 instead of wlan0.

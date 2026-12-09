@@ -182,3 +182,130 @@ def test_unknown_endpoint_returns_404():
         h.do_POST()
 
     assert response_codes == [404], f"Expected 404, got {response_codes}"
+
+
+# ── DBC upload, info and restore (a base station's Settings uses these) ────────
+
+_DBC_A = b'VERSION ""\n\nBU_: VCU\n\nBO_ 100 First: 8 VCU\n SG_ Speed : 0|16@1+ (1,0) [0|0] "rpm" Vector__XXX\n'
+_DBC_B = b'VERSION ""\n\nBU_: VCU\n\nBO_ 200 Second: 8 VCU\n SG_ Volts : 0|16@1+ (0.1,0) [0|0] "V" Vector__XXX\n\nBO_ 201 Third: 8 VCU\n'
+
+
+@pytest.fixture
+def dbc_server(tmp_path, monkeypatch):
+    """A real status server on a free port, writing its DBC into tmp_path."""
+    from src import status_server
+
+    monkeypatch.setattr(status_server, "DBC_UPLOAD_PATH", str(tmp_path / "active.dbc"))
+    server = status_server.StatusTCPServer(("127.0.0.1", 0), status_server.StatusHTTPRequestHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def request(method, path, body=None):
+        conn = HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+        conn.request(method, path, body=body)
+        res = conn.getresponse()
+        payload = json.loads(res.read() or b"{}")
+        conn.close()
+        return res.status, payload
+
+    yield request, tmp_path
+    server.shutdown()
+    server.server_close()
+
+
+def test_dbc_upload_installs_a_readable_file_with_its_name(dbc_server):
+    request, tmp_path = dbc_server
+
+    status, payload = request("POST", "/dbc-upload?name=car%20v2.dbc", _DBC_A)
+
+    assert status == 200, payload
+    assert (tmp_path / "active.dbc").read_bytes() == _DBC_A
+    # PECAN's nginx serves this folder as another user, so a 0600 temp file would 403.
+    assert (tmp_path / "active.dbc").stat().st_mode & 0o777 == 0o644
+    current = payload["dbc"]["current"]
+    assert current["name"] == "car v2.dbc"
+    assert current["messages"] == 1
+    assert current["size"] == len(_DBC_A)
+    assert payload["dbc"]["previous"] is None
+    assert not [p.name for p in tmp_path.iterdir() if p.name.startswith(".upload-")]
+
+
+def test_dbc_upload_rejects_a_file_that_is_not_a_dbc(dbc_server):
+    request, tmp_path = dbc_server
+    request("POST", "/dbc-upload?name=good.dbc", _DBC_A)
+
+    status, payload = request("POST", "/dbc-upload?name=notes.txt", b"just some notes\n")
+
+    assert status == 400
+    assert "isn't a DBC" in payload["error"]
+    assert (tmp_path / "active.dbc").read_bytes() == _DBC_A
+
+
+def test_dbc_upload_rejects_an_empty_body(dbc_server):
+    request, _ = dbc_server
+
+    status, _payload = request("POST", "/dbc-upload", b"")
+
+    assert status == 400
+
+
+def test_dbc_upload_rejects_an_oversized_file(dbc_server, monkeypatch):
+    from src import status_server
+
+    request, tmp_path = dbc_server
+    monkeypatch.setattr(status_server, "DBC_MAX_BYTES", 16)
+
+    status, _payload = request("POST", "/dbc-upload", _DBC_A)
+
+    assert status == 413
+    assert not (tmp_path / "active.dbc").exists()
+
+
+def test_dbc_upload_keeps_the_previous_file_and_restore_swaps_them(dbc_server):
+    request, tmp_path = dbc_server
+    request("POST", "/dbc-upload?name=old.dbc", _DBC_A)
+    _status, payload = request("POST", "/dbc-upload?name=new.dbc", _DBC_B)
+
+    assert payload["dbc"]["current"]["name"] == "new.dbc"
+    assert payload["dbc"]["current"]["messages"] == 2
+    assert payload["dbc"]["previous"]["name"] == "old.dbc"
+
+    status, payload = request("POST", "/dbc-restore")
+
+    assert status == 200
+    assert (tmp_path / "active.dbc").read_bytes() == _DBC_A
+    assert payload["dbc"]["current"]["name"] == "old.dbc"
+    assert payload["dbc"]["previous"]["name"] == "new.dbc"
+
+
+def test_dbc_restore_without_a_previous_file_returns_404(dbc_server):
+    request, _ = dbc_server
+    request("POST", "/dbc-upload?name=only.dbc", _DBC_A)
+
+    status, _payload = request("POST", "/dbc-restore")
+
+    assert status == 404
+
+
+def test_dbc_info_names_a_file_installed_without_an_upload(dbc_server):
+    request, tmp_path = dbc_server
+    (tmp_path / "active.dbc").write_bytes(_DBC_B)
+
+    status, payload = request("GET", "/dbc-info")
+
+    assert status == 200
+    assert payload["current"]["name"] == "active.dbc"
+    assert payload["current"]["messages"] is None
+    assert payload["current"]["size"] == len(_DBC_B)
+
+    _status, payload = request("POST", "/dbc-upload?name=new.dbc", _DBC_A)
+
+    assert payload["dbc"]["previous"]["name"] == "active.dbc"
+
+
+def test_dbc_upload_name_cannot_carry_a_path(dbc_server):
+    request, _ = dbc_server
+
+    _status, payload = request("POST", "/dbc-upload?name=..%2F..%2Fetc%2Fcar.dbc", _DBC_A)
+
+    assert payload["dbc"]["current"]["name"] == "car.dbc"

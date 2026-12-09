@@ -296,6 +296,7 @@ def test_base_station_config_matches_what_the_pi_serves():
     assert f"- WS_PORT={config['wsPort']}" in compose
     assert config["wsPort"] in _hotspot_allowed_tcp_ports()
     assert config["dbcUrl"] == "/dbc/active.dbc"
+    assert config["dbcApi"] == "/api/dbc"
     assert "./dbc}:/usr/share/nginx/html/dbc:ro" in compose
     assert "./base-station.json:/usr/share/nginx/html/base-station.json:ro" in compose
 
@@ -340,6 +341,25 @@ def test_pecan_server_does_not_answer_base_station_paths_with_the_app():
         block = nginx[nginx.index(location):]
         block = block[:block.index("}")]
         assert "try_files $uri =404;" in block
+
+
+def test_pecan_passes_only_the_dbc_endpoints_to_the_status_server():
+    """The hotspot firewall keeps 8080 closed. PECAN's port must not reopen the rest of it."""
+    nginx = (REPO_ROOT.parent / "pecan" / "nginx.conf").read_text(encoding="utf-8")
+    compose = _active_compose("deploy/docker-compose.rpi-base.yml")
+
+    targets = sorted(re.findall(r"proxy_pass http://127\.0\.0\.1:(\d+)(/\S*);", nginx))
+    assert targets == [("8080", "/dbc-info"), ("8080", "/dbc-restore"), ("8080", "/dbc-upload")]
+    assert "- STATUS_PORT=8080" in compose
+    assert 8080 not in _hotspot_allowed_tcp_ports()
+
+
+def test_setup_names_the_dbc_it_installs():
+    """Otherwise Settings would show a name left over from an earlier upload."""
+    script = _read("deploy/setup-rpi-base.sh")
+    install = script.index('install -m 644 "${DBC_SOURCE}"')
+
+    assert "active.dbc.json" in script[install:script.index('echo "Installed')]
 
 
 @pytest.mark.parametrize(

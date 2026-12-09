@@ -8,6 +8,8 @@ export interface BaseStationConfig {
   viewerOnly: boolean;
   wsPort: number;
   dbcUrl: string | null;
+  /** Where Settings reads and replaces the Pi's DBC, or null if it can't. */
+  dbcApi: string | null;
 }
 
 const CONFIG_TIMEOUT_MS = 1500;
@@ -33,13 +35,15 @@ function parseConfig(raw: unknown): BaseStationConfig | null {
   if (fields.mode !== "base-station") return null;
 
   const wsPort = fields.wsPort;
+  const optionalPath = (value: unknown) => (typeof value === "string" && value ? value : null);
   return {
     viewerOnly: fields.viewerOnly !== false,
     wsPort:
       typeof wsPort === "number" && Number.isInteger(wsPort) && wsPort > 0 && wsPort < 65536
         ? wsPort
         : DEFAULT_WS_PORT,
-    dbcUrl: typeof fields.dbcUrl === "string" && fields.dbcUrl ? fields.dbcUrl : null,
+    dbcUrl: optionalPath(fields.dbcUrl),
+    dbcApi: optionalPath(fields.dbcApi),
   };
 }
 

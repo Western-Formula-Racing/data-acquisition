@@ -22,6 +22,7 @@ describe("baseStation", () => {
         viewerOnly: true,
         wsPort: 9081,
         dbcUrl: "/dbc/active.dbc",
+        dbcApi: "/api/dbc",
       }),
     });
     const { loadBaseStationConfig, isViewerOnly } = await import("./baseStation");
@@ -30,6 +31,7 @@ describe("baseStation", () => {
       viewerOnly: true,
       wsPort: 9081,
       dbcUrl: "/dbc/active.dbc",
+      dbcApi: "/api/dbc",
     });
     expect(isViewerOnly()).toBe(true);
   });
@@ -42,6 +44,7 @@ describe("baseStation", () => {
       viewerOnly: true,
       wsPort: 9080,
       dbcUrl: null,
+      dbcApi: null,
     });
   });
 

@@ -81,9 +81,11 @@ To take the images into the field without internet, see [offline/README.md](offl
 
 ## Updating the DBC
 
-Re-run `sudo deploy/setup-rpi-base.sh --dbc FILE`, then restart telemetry with `docker restart daq-telemetry`. Viewers get the new file when they reload the page.
+In PECAN, open Settings. **Base Station DBC** shows the loaded file, and **Upload DBC** replaces it for every device. The Pi rejects a file that isn't a valid DBC and keeps the one it replaced, which **Switch to previous** brings back. Each device switches when PECAN reloads, and the one that uploaded reloads itself.
 
-Anyone on the hotspot can download the DBC.
+Re-running `sudo deploy/setup-rpi-base.sh --dbc FILE` also works. The Pi's telemetry service doesn't decode CAN, so neither way needs a restart.
+
+Anyone on the hotspot can download the DBC, and for now anyone on it can replace it.
 
 ## What's different from the laptop stack
 
@@ -101,7 +103,8 @@ The car's `can-recorder` is the complete record either way. The base only has wh
 Anyone with the password can join, so the Pi doesn't trust hotspot devices:
 
 - **CAN writes are off.** The compose file sets `ENABLE_UPLINK=false` and `ENABLE_TX_WS=false`, and `tests/test_deploy_contracts.py` fails if that changes.
-- **The firewall allows only what viewers need.** `wfr-hotspot-firewall.nft` allows PECAN (80, 3000), live telemetry (9080), DNS, DHCP, and SSH with keys. It blocks the rest, including the status page's upload endpoints and the CAN transmit bridge.
+- **The firewall allows only what viewers need.** `wfr-hotspot-firewall.nft` allows PECAN (80, 3000), live telemetry (9080), DNS, DHCP, and SSH with keys. It blocks the rest, including the status page (8080) and the CAN transmit bridge. PECAN passes only the status page's DBC endpoints through, for Settings.
+- **The DBC has no password yet.** Anyone on the hotspot can replace it, which changes what every device shows but sends nothing to the car. The Pi only accepts a valid DBC and keeps the previous one.
 - **Hotspot devices can't reach the car.** The firewall stops the Pi routing hotspot traffic onto the radio link.
 - **Redis only listens on `127.0.0.1`.** It has no password.
 
