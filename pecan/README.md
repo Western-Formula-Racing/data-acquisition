@@ -174,6 +174,28 @@ npm run dev
 
 By default, the development server runs on `http://localhost:5173` and PECAN connects to `ws://localhost:9080`. Cloud/non-local builds default to the hosted telemetry backend at `wss://ws-demo.westernformularacing.org`. To force a different backend, set `VITE_WS_URL` or configure a `custom-ws-url` in the PECAN Settings dialog.
 
+### Simulated data
+
+**Settings → Simulated data** plays a CAN log in the browser as if it were the car, so pages can be worked on without one. It takes the car's CSV logs, `.blf` and `.pecan` files, plays them at the log's own pace (or faster) on a loop, and stamps frames with the current time. While it plays, PECAN ignores the live feed, every page shows a **Simulated** badge, and System Link's link state reads "Simulated". Only that browser is affected. The file is kept in the browser's IndexedDB, so a reload carries on with it until you stop it.
+
+Two environment variables help when running the dev server:
+
+- `PECAN_DEV_LOG_DIR`: a folder of logs that Settings offers to play, so a log on the dev machine doesn't have to be copied to the device with the browser. Only files in that folder are served, and only by the dev server.
+- `PECAN_DEV_BASE_STATION`: the address of a base station's PECAN, such as `http://127.0.0.1` on the Pi. The dev server takes its `base-station.json`, DBC and DBC uploads from there, so the page behaves as it does for hotspot viewers.
+
+### Developing on a base station Pi
+
+The Pi has no Node, so the dev server runs in a container. It keeps running across reboots until it's removed, and the deployed PECAN on port 80 is untouched:
+
+```bash
+docker run -d --name pecan-dev --restart unless-stopped --network host \
+  -u "$(id -u):$(id -g)" -v "$PWD/pecan:/app" -v "$HOME/pecan-dev-logs:/logs:ro" -w /app \
+  -e PECAN_DEV_BASE_STATION=http://127.0.0.1 -e PECAN_DEV_LOG_DIR=/logs \
+  node:20-alpine node_modules/.bin/vite --host 0.0.0.0 --port 5173 --strictPort
+```
+
+Run it from the repo root, with `pecan/node_modules` already installed. Open `http://<Pi's address>:5173` over Tailscale or Ethernet; the hotspot firewall keeps port 5173 closed to hotspot devices. Saving a file updates the open page straight away. When the work is done, remove it with `docker rm -f pecan-dev`. To deploy a branch that hasn't reached `main`, build the image on the Pi with `docker build -t ghcr.io/western-formula-racing/data-acquisition/pecan:latest pecan`, then run `docker compose -f docker-compose.rpi-base.yml up -d pecan` from `universal-telemetry-software/deploy`.
+
 ### Testing
 
 This project uses **Vitest** for comprehensive unit and integration testing of CAN bus parsing logic.

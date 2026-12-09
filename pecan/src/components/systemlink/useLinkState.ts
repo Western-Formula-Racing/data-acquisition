@@ -2,15 +2,17 @@ import { useEffect, useState } from "react";
 import { useLatestMessage } from "../../lib/useDataStore";
 import { DIAG_MSG_IDS } from "../../services/TelemetryHandler";
 import { webSocketService } from "../../services/WebSocketService";
+import { useSimulation } from "../../lib/simulator";
 import { isFresh, useNow, useReceivedAt } from "./liveHooks";
 
-export type Tone = "good" | "warning" | "danger" | "neutral";
+export type Tone = "good" | "warning" | "danger" | "neutral" | "simulated";
 
 export const TONE_DOT: Record<Tone, string> = {
   good: "bg-emerald-500",
   warning: "bg-amber-500",
   danger: "bg-rose-500",
   neutral: "bg-sidebarfg/50",
+  simulated: "bg-sky-400",
 };
 
 export interface LinkState {
@@ -31,6 +33,7 @@ export function useLinkState(): LinkState {
     return () => clearInterval(id);
   }, []);
 
+  const simulating = useSimulation().status !== "off";
   const stats = useLatestMessage(DIAG_MSG_IDS.SYSTEM_STATS);
   const ping = useLatestMessage(DIAG_MSG_IDS.LINK_PING);
   const statsFresh = isFresh(useReceivedAt(stats), now);
@@ -44,6 +47,7 @@ export function useLinkState(): LinkState {
   const carLinked = statsFresh && (carAlive !== undefined ? carAlive === 1 : (received ?? 0) > 0);
 
   const base = { received, missing, rttMs, carLinked };
+  if (simulating) return { ...base, carLinked: true, label: "Simulated", tone: "simulated" };
   if (!wsConnected) return { ...base, label: "No base station", tone: "danger" };
   if (!statsFresh) return { ...base, label: "Waiting for data", tone: "warning" };
   if (!carLinked) return { ...base, label: "No car signal", tone: "danger" };

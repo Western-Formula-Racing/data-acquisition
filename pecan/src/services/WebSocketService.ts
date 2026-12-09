@@ -64,6 +64,8 @@ export class WebSocketService {
   private messageCount = 0;
   private messageListeners = new Map<string, Set<MessageHandler>>();
   private suppressIngestion = false;
+  /** While a simulation plays, the socket's own messages are dropped. */
+  private simulating = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private lastMessageAt = 0;
   private wakeHandler: (() => void) | null = null;
@@ -349,27 +351,8 @@ export class WebSocketService {
         }
 
         const messageData = JSON.parse(event.data);
-
-        if (messageData?.type === 'dbc_update' && messageData.format === 'dbc' && typeof messageData.content === 'string') {
-          setActiveDbcText(messageData.content);
-          this.processor = await createCanProcessor();
-        }
-
-        if (messageData?.type) {
-          this.notify(messageData.type, messageData);
-        }
-
-        this.notify('raw', messageData);
-
-        const decoded = this.processor.processWebSocketMessage(messageData);
-        if (decoded) {
-          if (this.messageCount < 3) {
-            console.log(`[WebSocket] Decoded message(s):`, decoded);
-          }
-          this.notify('decoded', decoded);
-        }
-
-        this.messageCount++;
+        if (this.simulating) return;
+        await this.dispatch(messageData);
       } catch (error) {
         console.error('[WebSocket] Error processing message:', error);
       }
@@ -395,6 +378,31 @@ export class WebSocketService {
         this.scheduleReconnect();
       }
     };
+  }
+
+  /** Hands a message to every listener, as if it had just arrived. */
+  private async dispatch(messageData: unknown) {
+    const message = messageData as { type?: unknown; format?: unknown; content?: unknown } | null;
+    if (message?.type === 'dbc_update' && message.format === 'dbc' && typeof message.content === 'string') {
+      setActiveDbcText(message.content);
+      this.processor = await createCanProcessor();
+    }
+
+    if (typeof message?.type === 'string' && message.type) {
+      this.notify(message.type, messageData);
+    }
+
+    this.notify('raw', messageData);
+
+    const decoded = this.processor?.processWebSocketMessage(messageData);
+    if (decoded) {
+      if (this.messageCount < 3) {
+        console.log(`[WebSocket] Decoded message(s):`, decoded);
+      }
+      this.notify('decoded', decoded);
+    }
+
+    this.messageCount++;
   }
 
   private scheduleReconnect() {
@@ -501,6 +509,26 @@ export class WebSocketService {
 
   public isIngestionSuppressed(): boolean {
     return this.suppressIngestion;
+  }
+
+  /** Drop the socket's messages while a simulation stands in for the car. */
+  public setSimulating(simulating: boolean) {
+    this.simulating = simulating;
+  }
+
+  public isSimulating(): boolean {
+    return this.simulating;
+  }
+
+  /** A simulated message, handled exactly like one from the socket. */
+  public async injectSimulated(messageData: unknown): Promise<void> {
+    if (!this.simulating) return;
+    try {
+      this.processor ??= await createCanProcessor();
+      await this.dispatch(messageData);
+    } catch (error) {
+      console.error('[WebSocket] Error processing simulated message:', error);
+    }
   }
 
   public getMessageCount(): number {

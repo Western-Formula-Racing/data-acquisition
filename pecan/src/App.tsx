@@ -17,6 +17,8 @@ import { telemetryHandler } from "./services/TelemetryHandler";
 import { serialService } from "./services/SerialService";
 import { DefaultBanner, CacheBanner, RecoveredSessionBanner, BaseStationDbcBanner } from "./components/AppBanners";
 import FloatingTools from "./components/FloatingTools";
+import { SimulationBadge } from "./components/SimulationSettings";
+import { resumeSimulation } from "./lib/simulator";
 import { useRemoteConfig } from "./lib/useRemoteConfig";
 import { updateCategories } from "./config/categories";
 import { useTimeline } from "./context/TimelineContext";
@@ -120,6 +122,7 @@ function App() {
       // is created with the correct DBC file.
       telemetryHandler.initialize();
       webSocketService.initialize();
+      void resumeSimulation();
     })();
 
     return () => {
@@ -199,6 +202,7 @@ function App() {
         <SettingsModal isOpen={isSettingsOpen} onClose={closeSettings} bannerApi={bannerApi} initialTab={settingsTab} />
         <AuthModal isOpen={isAuthOpen} onClose={closeAuth} />
         <FloatingTools />
+        <SimulationBadge />
       </main>
 
 

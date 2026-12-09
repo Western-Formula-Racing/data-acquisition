@@ -6,6 +6,7 @@ import {
 import { forceCache, clearDbcCache } from "../utils/canProcessor";
 import { getBaseStationConfig, isViewerOnly } from "../lib/baseStation";
 import { BaseStationDbcSettings } from "./BaseStationDbcSettings";
+import { SimulationSettings } from "./SimulationSettings";
 import SystemLinkSettingsTab from "./systemlink/SystemLinkSettingsTab";
 import { useState, useEffect } from "react";
 import { Button } from "./Button";
@@ -329,6 +330,8 @@ function SettingsModal({ isOpen, onClose, bannerApi, initialTab = "general" }: R
                             {baseStation?.dbcApi && (
                                 <BaseStationDbcSettings api={baseStation.dbcApi} dbcUrl={baseStation.dbcUrl} />
                             )}
+
+                            <SimulationSettings />
 
                             {/* The Pi supplies the DBC and connection to viewers; only their display settings apply. */}
                             {!isViewerOnly() && (
