@@ -349,7 +349,10 @@ def test_pecan_passes_only_the_dbc_endpoints_to_the_status_server():
     compose = _active_compose("deploy/docker-compose.rpi-base.yml")
 
     targets = sorted(re.findall(r"proxy_pass http://127\.0\.0\.1:(\d+)(/\S*);", nginx))
-    assert targets == [("8080", "/dbc-info"), ("8080", "/dbc-restore"), ("8080", "/dbc-upload")]
+    assert targets == [
+        ("8080", "/dbc-github"), ("8080", "/dbc-github-update"), ("8080", "/dbc-info"),
+        ("8080", "/dbc-restore"), ("8080", "/dbc-upload"), ("8080", "/dbc-use"),
+    ]
     assert "- STATUS_PORT=8080" in compose
     assert 8080 not in _hotspot_allowed_tcp_ports()
 

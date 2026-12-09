@@ -309,3 +309,189 @@ def test_dbc_upload_name_cannot_carry_a_path(dbc_server):
     _status, payload = request("POST", "/dbc-upload?name=..%2F..%2Fetc%2Fcar.dbc", _DBC_A)
 
     assert payload["dbc"]["current"]["name"] == "car.dbc"
+
+
+# ── DBC history and the team DBC on GitHub ─────────────────────────────────────
+
+def test_dbc_history_lists_every_version_with_when_it_was_used(dbc_server):
+    request, tmp_path = dbc_server
+    (tmp_path / "active.dbc").write_bytes(_DBC_B)  # as setup-rpi-base.sh installs it
+    request("POST", "/dbc-upload?name=a.dbc", _DBC_A)
+
+    status, payload = request("POST", "/dbc-restore")
+
+    assert status == 200
+    history = payload["dbc"]["history"]
+    assert [(h["name"], h["source"]["type"]) for h in history] == [
+        ("active.dbc", "pi"), ("a.dbc", "upload"), ("active.dbc", "pi")]
+    assert history[0]["until"] is None
+    assert history[1]["until"] == history[0]["installed_at"]
+    assert history[2]["messages"] == 2
+    assert (tmp_path / "history" / f"{history[1]['sha256']}.dbc").read_bytes() == _DBC_A
+    # Each version is kept once, however often it's used.
+    assert len(list((tmp_path / "history").glob("*.dbc"))) == 2
+
+
+def test_dbc_use_switches_to_a_version_from_the_history(dbc_server):
+    request, tmp_path = dbc_server
+    request("POST", "/dbc-upload?name=a.dbc", _DBC_A)
+    _status, payload = request("POST", "/dbc-upload?name=b.dbc", _DBC_B)
+    first = payload["dbc"]["history"][-1]
+
+    status, payload = request("POST", f"/dbc-use?sha256={first['sha256']}")
+
+    assert status == 200
+    assert (tmp_path / "active.dbc").read_bytes() == _DBC_A
+    assert payload["dbc"]["current"]["name"] == "a.dbc"
+    assert payload["dbc"]["previous"]["name"] == "b.dbc"
+    assert [h["name"] for h in payload["dbc"]["history"]] == ["a.dbc", "b.dbc", "a.dbc"]
+
+
+@pytest.mark.parametrize("sha256", ["0" * 64, "..%2F..%2Fetc%2Fpasswd", ""])
+def test_dbc_use_only_takes_a_version_in_the_history(dbc_server, sha256):
+    request, tmp_path = dbc_server
+    request("POST", "/dbc-upload?name=a.dbc", _DBC_A)
+
+    status, _payload = request("POST", f"/dbc-use?sha256={sha256}")
+
+    assert status == 404
+    assert (tmp_path / "active.dbc").read_bytes() == _DBC_A
+
+
+def _git_blob_sha(data: bytes) -> str:
+    import hashlib
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """A fake GitHub holding versions of the team DBC, newest last."""
+    import base64
+    from src import status_server
+
+    versions: dict[str, tuple[bytes, str, str]] = {}
+    calls: list[str] = []
+
+    def commit_info(sha):
+        _data, date, message = versions[sha]
+        return {"sha": sha, "html_url": f"https://github.com/c/{sha}",
+                "commit": {"message": message + "\n\nDetails.", "committer": {"date": date}}}
+
+    def fake_get(path):
+        calls.append(path)
+        if path.startswith("/repos/Western-Formula-Racing/DBC/commits?"):
+            assert "path=WFR_DBC.dbc" in path and "sha=main" in path
+            return [commit_info(list(versions)[-1])]
+        if path.startswith("/repos/Western-Formula-Racing/DBC/commits/"):
+            return commit_info(path.rsplit("/", 1)[1])
+        if path.startswith("/repos/Western-Formula-Racing/DBC/contents/WFR_DBC.dbc?ref="):
+            data = versions[path.split("ref=")[1]][0]
+            return {"sha": _git_blob_sha(data), "encoding": "base64", "content": base64.b64encode(data).decode()}
+        raise AssertionError(f"unexpected GitHub call {path}")
+
+    monkeypatch.setattr(status_server, "DBC_GITHUB_TOKEN", "test-token")
+    monkeypatch.setattr(status_server, "_github_get", fake_get)
+    monkeypatch.setattr(status_server, "_github_state",
+                        {"checked_at": None, "checked_mono": None, "latest": None, "error": None})
+    return versions, calls
+
+
+def test_github_check_needs_a_token(dbc_server, monkeypatch):
+    from src import status_server
+
+    request, _ = dbc_server
+    monkeypatch.setattr(status_server, "DBC_GITHUB_TOKEN", "")
+
+    _status, payload = request("GET", "/dbc-github")
+    _status, info = request("GET", "/dbc-info")
+
+    assert payload["configured"] is False
+    assert info["github"]["configured"] is False
+    assert "latest" not in payload
+
+
+def test_github_update_installs_the_newer_version_and_remembers_its_commit(dbc_server, github):
+    request, tmp_path = dbc_server
+    versions, _calls = github
+    versions["a" * 40] = (_DBC_A, "2026-10-01T10:00:00Z", "First version")
+    request("POST", "/dbc-upload?name=a.dbc", _DBC_A)
+    versions["b" * 40] = (_DBC_B, "2026-11-20T10:00:00Z", "Add the VCU volts")
+
+    _status, check = request("GET", "/dbc-github")
+
+    assert check["configured"] is True
+    assert check["error"] is None
+    assert check["latest"]["commit"] == "b" * 40
+    assert check["latest"]["message"] == "Add the VCU volts"
+    assert check["latest"]["date"] == "2026-11-20T10:00:00Z"
+    assert "data" not in check["latest"]
+    assert check["current_matches"] is False
+
+    status, payload = request("POST", f"/dbc-github-update?commit={'b' * 40}")
+
+    assert status == 200, payload
+    assert (tmp_path / "active.dbc").read_bytes() == _DBC_B
+    current = payload["dbc"]["current"]
+    assert current["name"] == "WFR_DBC.dbc"
+    assert current["source"]["type"] == "github"
+    assert current["source"]["commit"] == "b" * 40
+    assert payload["dbc"]["history"][0]["source"]["commit"] == "b" * 40
+    _status, check = request("GET", "/dbc-github")
+    assert check["current_matches"] is True
+
+
+def test_github_update_can_take_an_older_commit(dbc_server, github):
+    request, tmp_path = dbc_server
+    versions, _calls = github
+    versions["a" * 40] = (_DBC_A, "2026-10-01T10:00:00Z", "First version")
+    versions["b" * 40] = (_DBC_B, "2026-11-20T10:00:00Z", "Add the VCU volts")
+
+    status, payload = request("POST", f"/dbc-github-update?commit={'a' * 40}")
+
+    assert status == 200, payload
+    assert (tmp_path / "active.dbc").read_bytes() == _DBC_A
+    assert payload["dbc"]["current"]["source"]["message"] == "First version"
+
+
+def test_github_check_is_cached_and_a_refresh_is_rate_limited(dbc_server, github, monkeypatch):
+    from src import status_server
+
+    request, _ = dbc_server
+    versions, calls = github
+    versions["a" * 40] = (_DBC_A, "2026-10-01T10:00:00Z", "First version")
+
+    request("GET", "/dbc-github")
+    request("GET", "/dbc-github")
+    request("GET", "/dbc-github?refresh=1")
+    assert len(calls) == 2  # one check: the commit, then the file
+
+    monkeypatch.setattr(status_server, "GITHUB_MIN_REFRESH_S", 0)
+    request("GET", "/dbc-github?refresh=1")
+    assert len(calls) == 4
+
+
+def test_github_check_says_when_github_cant_be_reached(dbc_server, github, monkeypatch):
+    import urllib.error
+    from src import status_server
+
+    request, _ = dbc_server
+
+    def offline(_path):
+        raise urllib.error.URLError("no route to host")
+
+    monkeypatch.setattr(status_server, "_github_get", offline)
+
+    status, payload = request("GET", "/dbc-github")
+
+    assert status == 200
+    assert payload["latest"] is None
+    assert "Couldn't reach GitHub" in payload["error"]
+    assert payload["checked_at"]
+
+
+def test_github_update_needs_a_commit(dbc_server, github):
+    request, _ = dbc_server
+
+    status, _payload = request("POST", "/dbc-github-update?commit=main")
+
+    assert status == 400

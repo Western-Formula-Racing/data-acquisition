@@ -40,6 +40,9 @@ services:
       - ENABLE_TX_WS=false
       - DBC_FILE_PATH=/app/dbc_uploads/active.dbc
       - DBC_UPLOAD_PATH=/app/dbc_uploads/active.dbc
+      # A read-only token for the private team DBC repo, from deploy/.env, lets Settings
+      # check GitHub for a newer DBC. It stays on the Pi; Settings never sees it.
+      - DBC_GITHUB_TOKEN=${DBC_GITHUB_TOKEN:-}
     volumes:
       - /lib/modules:/lib/modules
       - ${WFR_DBC_DIR:-./dbc}:/app/dbc_uploads

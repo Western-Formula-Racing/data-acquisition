@@ -14,7 +14,14 @@ Extra endpoints:
       Checks the file is a DBC, keeps the current one as the previous, then replaces it.
   POST /dbc-restore
       Swaps the current DBC with the previous one.
+  POST /dbc-use?sha256=...
+      Switches to a DBC from the history, which /dbc-info lists.
+  GET  /dbc-github[?refresh=1]
+      Whether the team DBC on GitHub matches the current one. Needs DBC_GITHUB_TOKEN.
+  POST /dbc-github-update?commit=...
+      Switches to the team DBC as of that GitHub commit.
 """
+import base64
 import http.server
 import hashlib
 import re
@@ -24,9 +31,12 @@ import json
 import subprocess
 import logging
 import tempfile
+import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 logger = logging.getLogger("StatusServer")
 
@@ -36,6 +46,26 @@ DBC_ACTIVE_PATH = os.getenv("DBC_FILE_PATH", "/app/active.dbc")
 DBC_UPLOAD_PATH = os.getenv("DBC_UPLOAD_PATH", DBC_ACTIVE_PATH)
 # A base station's PECAN reads the DBC from the same folder, so it must stay a valid DBC.
 DBC_MAX_BYTES = 4 * 1024 * 1024
+# Every DBC the base station has used, newest last, so a log can be decoded with the DBC
+# that was in use when it was recorded. Each version is kept once, by its SHA-256.
+DBC_HISTORY_LIMIT = 100
+
+# The team DBC on GitHub, which Settings can check for a newer version. The repo is
+# private, so checking needs a read-only token. Without one, Settings says it isn't set up.
+DBC_GITHUB_REPO = os.getenv("DBC_GITHUB_REPO", "Western-Formula-Racing/DBC")
+DBC_GITHUB_FILE = os.getenv("DBC_GITHUB_FILE", "WFR_DBC.dbc")
+DBC_GITHUB_REF = os.getenv("DBC_GITHUB_REF", "main")
+DBC_GITHUB_TOKEN = os.getenv("DBC_GITHUB_TOKEN", "").strip()
+GITHUB_API_URL = "https://api.github.com"
+GITHUB_TIMEOUT_S = 8
+GITHUB_CHECK_MAX_AGE_S = 300
+GITHUB_MIN_REFRESH_S = 15
+
+# Requests run on their own threads, so a slow GitHub check can't stall the status page.
+# DBC changes still happen one at a time.
+_dbc_lock = threading.RLock()
+_github_lock = threading.Lock()
+_github_state: dict = {"checked_at": None, "checked_mono": None, "latest": None, "error": None}
 HEALTH_FILE = os.getenv("HEALTH_FILE", "/tmp/daq-health.json")
 HEALTH_STALE_SECONDS = float(os.getenv("HEALTH_STALE_SECONDS", "5"))
 
@@ -146,20 +176,215 @@ def _describe_dbc(dbc_path: str) -> dict | None:
         "sha256": hashlib.sha256(data).hexdigest(),
         "messages": meta.get("messages"),
         "uploaded_at": meta.get("uploaded_at"),
+        "source": meta.get("source"),
         "modified_at": datetime.fromtimestamp(modified, timezone.utc).isoformat(timespec="seconds"),
     }
 
 
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# ── History ──────────────────────────────────────────────────────────────────
+
+def _history_dir() -> str:
+    return os.path.join(os.path.dirname(DBC_UPLOAD_PATH) or ".", "history")
+
+
+def _history_path() -> str:
+    return os.path.join(_history_dir(), "history.json")
+
+
+def _read_history() -> list[dict]:
+    try:
+        with open(_history_path()) as f:
+            entries = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(entries, list):
+        return []
+    return [e for e in entries if isinstance(e, dict) and isinstance(e.get("sha256"), str)]
+
+
+def _record_history(data: bytes, name: str | None, messages: int | None, source: dict | None,
+                    installed_at: str) -> None:
+    sha256 = hashlib.sha256(data).hexdigest()
+    os.makedirs(_history_dir(), exist_ok=True)
+    version_path = os.path.join(_history_dir(), f"{sha256}.dbc")
+    if not os.path.exists(version_path):
+        _write_atomically(version_path, data)
+
+    entries = _read_history()
+    entries.append({
+        "sha256": sha256,
+        "name": name,
+        "messages": messages,
+        "source": source,
+        "installed_at": installed_at,
+    })
+    entries = entries[-DBC_HISTORY_LIMIT:]
+    _write_atomically(_history_path(), json.dumps(entries, indent=1).encode())
+
+    kept = {e["sha256"] for e in entries}
+    for filename in os.listdir(_history_dir()):
+        if filename.endswith(".dbc") and filename[:-4] not in kept:
+            os.unlink(os.path.join(_history_dir(), filename))
+
+
+def _sync_history() -> None:
+    """Record the current DBC if it changed some other way, e.g. by setup-rpi-base.sh."""
+    data = _read_optional(DBC_UPLOAD_PATH)
+    if data is None:
+        return
+    entries = _read_history()
+    if entries and entries[-1]["sha256"] == hashlib.sha256(data).hexdigest():
+        return
+
+    meta = _read_dbc_meta(DBC_UPLOAD_PATH)
+    messages = meta.get("messages")
+    if messages is None:
+        try:
+            messages = _validate_dbc(data)
+        except ValueError:
+            messages = None
+    installed_at = meta.get("uploaded_at") or datetime.fromtimestamp(
+        os.stat(DBC_UPLOAD_PATH).st_mtime, timezone.utc).isoformat(timespec="seconds")
+    source = meta.get("source") or {"type": "upload" if meta.get("uploaded_at") else "pi"}
+    _record_history(data, meta.get("name") or os.path.basename(DBC_UPLOAD_PATH), messages, source,
+                    installed_at)
+
+
+def _history_for_info() -> list[dict]:
+    """Newest first, each with when it stopped being used, or None for the current one."""
+    entries = _read_history()
+    listed = []
+    for i, entry in enumerate(entries):
+        until = entries[i + 1]["installed_at"] if i + 1 < len(entries) else None
+        listed.append({**entry, "until": until})
+    return listed[::-1]
+
+
 def _dbc_info() -> dict:
+    with _dbc_lock:
+        _sync_history()
+        return {
+            "dbc_file": os.path.basename(DBC_ACTIVE_PATH),
+            "dbc_path": DBC_ACTIVE_PATH,
+            "using_example": os.path.basename(DBC_ACTIVE_PATH) == "example.dbc",
+            "uploaded_exists": os.path.exists(DBC_UPLOAD_PATH),
+            "current": _describe_dbc(DBC_UPLOAD_PATH),
+            "previous": _describe_dbc(_previous_dbc_path()),
+            "history": _history_for_info(),
+            "github": {
+                "configured": bool(DBC_GITHUB_TOKEN),
+                "repo": DBC_GITHUB_REPO,
+                "file": DBC_GITHUB_FILE,
+            },
+            "max_bytes": DBC_MAX_BYTES,
+        }
+
+
+# ── GitHub ───────────────────────────────────────────────────────────────────
+
+def _github_get(path: str):
+    request = urllib.request.Request(GITHUB_API_URL + path, headers={
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Authorization": f"Bearer {DBC_GITHUB_TOKEN}",
+        "User-Agent": "wfr-base-station",
+    })
+    with urllib.request.urlopen(request, timeout=GITHUB_TIMEOUT_S) as response:
+        return json.loads(response.read())
+
+
+def _github_error_text(error: Exception) -> str:
+    if isinstance(error, urllib.error.HTTPError):
+        if error.code in (401, 403):
+            return "GitHub refused the token. It may have expired, or it can't read the DBC repo."
+        if error.code == 404:
+            return f"GitHub has no {DBC_GITHUB_FILE} in {DBC_GITHUB_REPO}, or the token can't see that repo."
+        return f"GitHub answered with an error ({error.code})."
+    if isinstance(error, (urllib.error.URLError, TimeoutError, OSError)):
+        return "Couldn't reach GitHub. The base station may not be on the internet."
+    return str(error)
+
+
+def _git_blob_sha(data: bytes) -> str:
+    """The ID git gives a file's contents, which GitHub reports for each version."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _fetch_github_version(commit: str | None = None) -> dict:
+    """The team DBC as of `commit`, or as of the newest commit on DBC_GITHUB_REF that changed it."""
+    repo = DBC_GITHUB_REPO
+    if commit is None:
+        commits = _github_get(f"/repos/{repo}/commits?path={quote(DBC_GITHUB_FILE)}"
+                              f"&sha={quote(DBC_GITHUB_REF)}&per_page=1")
+        if not commits:
+            raise ValueError(f"GitHub has no history for {DBC_GITHUB_FILE} on {DBC_GITHUB_REF}.")
+        info = commits[0]
+    else:
+        info = _github_get(f"/repos/{repo}/commits/{commit}")
+    sha = info["sha"]
+    file = _github_get(f"/repos/{repo}/contents/{quote(DBC_GITHUB_FILE)}?ref={sha}")
+    if file.get("encoding") != "base64" or not file.get("content"):
+        raise ValueError(f"GitHub didn't send the contents of {DBC_GITHUB_FILE}.")
+    data = base64.b64decode(file["content"])
+    if _git_blob_sha(data) != file.get("sha"):
+        raise ValueError(f"{DBC_GITHUB_FILE} from GitHub arrived damaged.")
+
+    details = info.get("commit") or {}
+    message = (details.get("message") or "").strip()
     return {
-        "dbc_file": os.path.basename(DBC_ACTIVE_PATH),
-        "dbc_path": DBC_ACTIVE_PATH,
-        "using_example": os.path.basename(DBC_ACTIVE_PATH) == "example.dbc",
-        "uploaded_exists": os.path.exists(DBC_UPLOAD_PATH),
-        "current": _describe_dbc(DBC_UPLOAD_PATH),
-        "previous": _describe_dbc(_previous_dbc_path()),
-        "max_bytes": DBC_MAX_BYTES,
+        "commit": sha,
+        "date": (details.get("committer") or details.get("author") or {}).get("date"),
+        "message": message.splitlines()[0][:200] if message else "",
+        "url": info.get("html_url"),
+        "blob_sha": file["sha"],
+        "size": len(data),
+        "data": data,
     }
+
+
+def _github_status(refresh: bool = False) -> dict:
+    status = {
+        "configured": bool(DBC_GITHUB_TOKEN),
+        "repo": DBC_GITHUB_REPO,
+        "file": DBC_GITHUB_FILE,
+        "ref": DBC_GITHUB_REF,
+    }
+    if not DBC_GITHUB_TOKEN:
+        return status
+
+    with _github_lock:
+        checked = _github_state["checked_mono"]
+        age = None if checked is None else time.monotonic() - checked
+        if age is None or age > GITHUB_CHECK_MAX_AGE_S or (refresh and age > GITHUB_MIN_REFRESH_S):
+            try:
+                _github_state["latest"] = _fetch_github_version()
+                _github_state["error"] = None
+            except Exception as e:  # keep the last version seen, and say why this check failed
+                logger.warning("GitHub DBC check failed: %s", e)
+                _github_state["error"] = _github_error_text(e)
+            _github_state["checked_at"] = _now_iso()
+            _github_state["checked_mono"] = time.monotonic()
+        latest = _github_state["latest"]
+        status["checked_at"] = _github_state["checked_at"]
+        status["error"] = _github_state["error"]
+
+    current = _read_optional(DBC_UPLOAD_PATH)
+    status["latest"] = {k: v for k, v in latest.items() if k != "data"} if latest else None
+    status["current_matches"] = (
+        None if latest is None or current is None else _git_blob_sha(current) == latest["blob_sha"])
+    return status
+
+
+def _cached_github_version(commit: str) -> dict:
+    with _github_lock:
+        latest = _github_state["latest"]
+    if latest and latest["commit"] == commit:
+        return latest
+    return _fetch_github_version(commit)
 
 
 def _clean_dbc_name(name: str) -> str | None:
@@ -226,36 +451,64 @@ def _put_optional(path: str, data: bytes | None) -> None:
             pass
 
 
-def _install_dbc(data: bytes, name: str | None, messages: int) -> None:
-    current_path, previous_path = DBC_UPLOAD_PATH, _previous_dbc_path()
-    current = _read_optional(current_path)
-    if current is not None:
-        _write_atomically(previous_path, current)
-        _put_optional(_dbc_meta_path(previous_path), _read_optional(_dbc_meta_path(current_path)))
+def _install_dbc(data: bytes, name: str | None, messages: int, source: dict | None = None) -> None:
+    """`source` says where the file came from: an upload unless given."""
+    with _dbc_lock:
+        _sync_history()
+        current_path, previous_path = DBC_UPLOAD_PATH, _previous_dbc_path()
+        current = _read_optional(current_path)
+        if current is not None:
+            _write_atomically(previous_path, current)
+            _put_optional(_dbc_meta_path(previous_path), _read_optional(_dbc_meta_path(current_path)))
 
-    meta = {
-        "name": name or os.path.basename(current_path),
-        "messages": messages,
-        "uploaded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    }
-    _write_atomically(current_path, data)
-    _write_atomically(_dbc_meta_path(current_path), json.dumps(meta).encode())
+        meta = {
+            "name": name or os.path.basename(current_path),
+            "messages": messages,
+            "uploaded_at": _now_iso(),
+            "source": source or {"type": "upload"},
+        }
+        _write_atomically(current_path, data)
+        _write_atomically(_dbc_meta_path(current_path), json.dumps(meta).encode())
+        _record_history(data, meta["name"], messages, meta["source"], meta["uploaded_at"])
 
 
 def _swap_in_previous_dbc() -> bool:
-    current_path, previous_path = DBC_UPLOAD_PATH, _previous_dbc_path()
-    previous = _read_optional(previous_path)
-    if previous is None:
-        return False
-    previous_meta = _read_optional(_dbc_meta_path(previous_path))
-    current = _read_optional(current_path)
-    current_meta = _read_optional(_dbc_meta_path(current_path))
+    with _dbc_lock:
+        _sync_history()
+        current_path, previous_path = DBC_UPLOAD_PATH, _previous_dbc_path()
+        previous = _read_optional(previous_path)
+        if previous is None:
+            return False
+        previous_meta = _read_optional(_dbc_meta_path(previous_path))
+        current = _read_optional(current_path)
+        current_meta = _read_optional(_dbc_meta_path(current_path))
 
-    _write_atomically(current_path, previous)
-    _put_optional(_dbc_meta_path(current_path), previous_meta)
-    _put_optional(previous_path, current)
-    _put_optional(_dbc_meta_path(previous_path), current_meta if current is not None else None)
-    return True
+        _write_atomically(current_path, previous)
+        _put_optional(_dbc_meta_path(current_path), previous_meta)
+        _put_optional(previous_path, current)
+        _put_optional(_dbc_meta_path(previous_path), current_meta if current is not None else None)
+
+        # A file installed on the Pi has no metadata, but the history may know it.
+        meta = _read_dbc_meta(current_path)
+        sha256 = hashlib.sha256(previous).hexdigest()
+        earlier = next((e for e in reversed(_read_history()) if e["sha256"] == sha256), {})
+        _record_history(previous, meta.get("name") or earlier.get("name") or os.path.basename(current_path),
+                        meta.get("messages") or earlier.get("messages"),
+                        meta.get("source") or earlier.get("source"), _now_iso())
+        return True
+
+
+def _use_dbc_from_history(sha256: str) -> dict | None:
+    """Switch to a version from the history, or return None if there's no such version."""
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        return None
+    with _dbc_lock:
+        entry = next((e for e in reversed(_read_history()) if e["sha256"] == sha256), None)
+        data = _read_optional(os.path.join(_history_dir(), f"{sha256}.dbc"))
+        if entry is None or data is None:
+            return None
+        _install_dbc(data, entry.get("name"), _validate_dbc(data), entry.get("source"))
+        return entry
 
 
 DIRECTORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/status"
@@ -264,8 +517,9 @@ DIRECTORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/stat
 SET_TIME_ENABLED = os.getenv("SET_TIME_ENABLED", "false").lower() == "true"
 
 
-class StatusTCPServer(socketserver.TCPServer):
+class StatusTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
+    daemon_threads = True
 
 
 class StatusHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
@@ -292,6 +546,10 @@ class StatusHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         if path == '/dbc-info':
             self._json_response(200, _dbc_info())
             return
+        if path == '/dbc-github':
+            refresh = parse_qs(urlparse(self.path).query).get("refresh", [""])[0] == "1"
+            self._json_response(200, _github_status(refresh))
+            return
         super().do_GET()
 
     def do_OPTIONS(self):
@@ -311,6 +569,12 @@ class StatusHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             return
         if path == '/dbc-restore':
             self._handle_dbc_restore()
+            return
+        if path == '/dbc-use':
+            self._handle_dbc_use()
+            return
+        if path == '/dbc-github-update':
+            self._handle_dbc_github_update()
             return
         if path == '/set-time':
             if not SET_TIME_ENABLED:
@@ -405,6 +669,58 @@ class StatusHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             self._json_response(200, {"ok": True, "dbc": _dbc_info()})
         except Exception as e:
             logger.error(f"/dbc-restore error: {e}")
+            self._json_response(500, {"error": str(e)})
+
+    def _handle_dbc_use(self):
+        try:
+            sha256 = parse_qs(urlparse(self.path).query).get("sha256", [""])[0]
+            try:
+                entry = _use_dbc_from_history(sha256)
+            except ValueError as e:
+                self._json_response(400, {"error": str(e)})
+                return
+            if entry is None:
+                self._json_response(404, {"error": "That DBC isn't in the history"})
+                return
+            logger.info("DBC switched to %s (%s) from the history", entry.get("name"), sha256[:12])
+            self._json_response(200, {"ok": True, "dbc": _dbc_info()})
+        except Exception as e:
+            logger.error(f"/dbc-use error: {e}")
+            self._json_response(500, {"error": str(e)})
+
+    def _handle_dbc_github_update(self):
+        try:
+            if not DBC_GITHUB_TOKEN:
+                self._json_response(400, {"error": "Checking GitHub isn't set up on this base station"})
+                return
+            commit = parse_qs(urlparse(self.path).query).get("commit", [""])[0]
+            if not re.fullmatch(r"[0-9a-f]{40}", commit):
+                self._json_response(400, {"error": "Missing the GitHub commit to update to"})
+                return
+            try:
+                version = _cached_github_version(commit)
+            except Exception as e:
+                self._json_response(502, {"error": _github_error_text(e)})
+                return
+            try:
+                messages = _validate_dbc(version["data"])
+            except ValueError as e:
+                self._json_response(400, {"error": f"The DBC on GitHub isn't usable: {e}"})
+                return
+
+            source = {
+                "type": "github",
+                "repo": DBC_GITHUB_REPO,
+                "commit": version["commit"],
+                "date": version["date"],
+                "message": version["message"],
+                "url": version["url"],
+            }
+            _install_dbc(version["data"], DBC_GITHUB_FILE, messages, source)
+            logger.info("DBC updated from GitHub: %s @ %s", DBC_GITHUB_FILE, version["commit"][:7])
+            self._json_response(200, {"ok": True, "dbc": _dbc_info()})
+        except Exception as e:
+            logger.error(f"/dbc-github-update error: {e}")
             self._json_response(500, {"error": str(e)})
 
     def _json_response(self, code: int, payload: dict):

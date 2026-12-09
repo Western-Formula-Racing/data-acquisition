@@ -85,7 +85,19 @@ In PECAN, open Settings. **Base Station DBC** shows the loaded file, and **Uploa
 
 Re-running `sudo deploy/setup-rpi-base.sh --dbc FILE` also works. The Pi's telemetry service doesn't decode CAN, so neither way needs a restart.
 
+**Version history** lists every DBC the base station has used, newest first, with when each was in use, so a log can be decoded with the DBC that was loaded when it was recorded. Any version can be downloaded or switched back to. The Pi keeps the last 100 in `deploy/dbc/history/`, with the list in `history.json`.
+
 Anyone on the hotspot can download the DBC, and for now anyone on it can replace it.
+
+### Checking GitHub for the team DBC
+
+Settings can compare the loaded DBC with the newest `WFR_DBC.dbc` in the team's [DBC repo](https://github.com/Western-Formula-Racing/DBC) and update to it. The repo is private, so the Pi needs a read-only token:
+
+1. On GitHub, make a fine-grained personal access token with read-only **Contents** access to `Western-Formula-Racing/DBC` and nothing else.
+2. On the Pi, add `DBC_GITHUB_TOKEN=<token>` to `deploy/.env`, which git ignores.
+3. From `deploy/`, run `docker compose -f docker-compose.rpi-base.yml up -d telemetry`.
+
+The token stays on the Pi, and Settings only sees what the check found. The check needs internet, so on the hotspot alone it says it can't reach GitHub. It runs when Settings opens, at most every 5 minutes unless someone presses **Check again**. A DBC from GitHub shows its commit in Settings and the history.
 
 ## What's different from the laptop stack
 
@@ -104,7 +116,7 @@ Anyone with the password can join, so the Pi doesn't trust hotspot devices:
 
 - **CAN writes are off.** The compose file sets `ENABLE_UPLINK=false` and `ENABLE_TX_WS=false`, and `tests/test_deploy_contracts.py` fails if that changes.
 - **The firewall allows only what viewers need.** `wfr-hotspot-firewall.nft` allows PECAN (80, 3000), live telemetry (9080), DNS, DHCP, and SSH with keys. It blocks the rest, including the status page (8080) and the CAN transmit bridge. PECAN passes only the status page's DBC endpoints through, for Settings.
-- **The DBC has no password yet.** Anyone on the hotspot can replace it, which changes what every device shows but sends nothing to the car. The Pi only accepts a valid DBC and keeps the previous one.
+- **The DBC has no password yet.** Anyone on the hotspot can replace it, switch to an earlier one or update it from GitHub, which changes what every device shows but sends nothing to the car. The Pi only accepts a valid DBC and keeps every version it has used. Hotspot devices never see the GitHub token.
 - **Hotspot devices can't reach the car.** The firewall stops the Pi routing hotspot traffic onto the radio link.
 - **Redis only listens on `127.0.0.1`.** It has no password.
 
