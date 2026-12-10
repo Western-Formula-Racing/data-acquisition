@@ -106,6 +106,7 @@ function Sidebar({ onClose, isOpen, onOpenSettings, onOpenAuth }: Readonly<Input
                 option="CUSTOM MONITOR"
                 path="/monitor-builder"
                 onClose={onClose}
+                isPending={true}
               />
               <SidebarOption
                 option="COMMS INTERFACE"
