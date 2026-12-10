@@ -10,6 +10,7 @@ import { serializePecanV2 } from "../utils/pecanSerializer";
 import { getActiveDbcSignals, getActiveDbcText, getValueDefs, setActiveDbcText, usingCachedDBC, type DbcSignalRef } from "../utils/canProcessor";
 import { useMessageHistory } from "../lib/useDataStore";
 import { stateColor, stateColors } from "../lib/stateColors";
+import { STATE_LANES, useStateChanges, type LaneSignal, type StateChange } from "../lib/stateHistory";
 import ReplayImportClipModal from "./ReplayImportClipModal";
 
 interface TimelineBarProps {
@@ -18,22 +19,6 @@ interface TimelineBarProps {
 
 const TIMELINE_COLLAPSED_KEY = "pecan:timeline:collapsed";
 const PLAYBACK_SPEEDS = [0.5, 1, 2, 4];
-
-type LaneSignal = { msgID: string; signalName: string };
-
-/** Car states drawn as coloured bands under the timeline. */
-const STATE_LANES: Array<{ label: string; title: string; candidates: LaneSignal[] }> = [
-  { label: "VCU", title: "VCU state", candidates: [{ msgID: "0x7D2", signalName: "State" }] },
-  {
-    label: "BMS",
-    title: "BMS state",
-    // The team DBC moved it to 0x425; older DBCs have it in 0x420.
-    candidates: [
-      { msgID: "0x425", signalName: "BMS_State" },
-      { msgID: "0x420", signalName: "PackStatus" },
-    ],
-  },
-];
 
 /** The first of a lane's signals that the loaded DBC has. */
 function resolveLane(candidates: LaneSignal[], signals: DbcSignalRef[]): LaneSignal | null {
@@ -421,12 +406,26 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
     () => STATE_LANES.map((lane) => resolveLane(lane.candidates, dbcSignals)),
     [dbcSignals]
   );
-  const lane0History = useMessageHistory(laneSignals[0]?.msgID ?? "", undefined, { followCursor: false });
-  const lane1History = useMessageHistory(laneSignals[1]?.msgID ?? "", undefined, { followCursor: false });
+  // Live, the lanes come from every state change this session, since the timeline can
+  // reach back further than the samples kept in memory. A replay keeps all its samples.
+  const lane0Live = useStateChanges(laneSignals[0]);
+  const lane1Live = useStateChanges(laneSignals[1]);
+  const lane0Replay = useMessageHistory(source === "replay" ? laneSignals[0]?.msgID ?? "" : "", undefined, { followCursor: false });
+  const lane1Replay = useMessageHistory(source === "replay" ? laneSignals[1]?.msgID ?? "" : "", undefined, { followCursor: false });
 
   const stateBands = useMemo(() => {
     if (!hasData || durationMs <= 0) return [];
-    const histories = [lane0History, lane1History];
+    const replayChanges = (history: TelemetrySample[], signal: LaneSignal | null): StateChange[] =>
+      signal
+        ? history.flatMap((sample) => {
+            const value = sample.data[signal.signalName]?.sensorReading;
+            return value === undefined ? [] : [{ timestamp: sample.timestamp, value }];
+          })
+        : [];
+    const histories =
+      source === "replay"
+        ? [replayChanges(lane0Replay, laneSignals[0]), replayChanges(lane1Replay, laneSignals[1])]
+        : [lane0Live, lane1Live];
     return STATE_LANES.flatMap((lane, laneIdx) => {
       const signal = laneSignals[laneIdx];
       if (!signal) return [];
@@ -434,8 +433,7 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
       const colors = stateColors(names);
       const segments: StateSegment[] = [];
       for (const sample of histories[laneIdx]) {
-        const value = sample.data[signal.signalName]?.sensorReading;
-        if (value === undefined) continue;
+        const value = sample.value;
         const last = segments[segments.length - 1];
         if (last?.value === value) continue;
         if (last) last.endMs = sample.timestamp;
@@ -445,7 +443,7 @@ function TimelineBar({ plotLayouts = [] }: TimelineBarProps) {
       const visible = segments.filter((seg) => seg.endMs > sliderMin && seg.startMs < sliderMax);
       return visible.length > 0 ? [{ ...lane, segments: visible }] : [];
     });
-  }, [lane0History, lane1History, laneSignals, hasData, durationMs, sliderMin, sliderMax]);
+  }, [source, lane0Live, lane1Live, lane0Replay, lane1Replay, laneSignals, hasData, durationMs, sliderMin, sliderMax]);
 
   const checkpointPercents = useMemo(() => {
     if (!hasData || durationMs <= 0) return [];

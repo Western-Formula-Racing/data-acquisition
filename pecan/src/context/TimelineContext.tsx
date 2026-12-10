@@ -11,6 +11,8 @@ import {
 import { dataStore } from "../lib/DataStore";
 import type { ReplayDecodeMetadata, ReplayFrame, ReplayPlotsMetadata, ReplayTimelineMetadata } from "../types/replay";
 import { createCanProcessor, setActiveDbcText } from "../utils/canProcessor";
+import { liveCollectionStart } from "../lib/timelineBounds";
+import { startStateHistory } from "../lib/stateHistory";
 
 export type TimelineMode = "live" | "paused";
 export type TimelineSource = "live" | "replay";
@@ -141,6 +143,8 @@ function loadCheckpoints(storageKey: string): TimelineCheckpoint[] {
 }
 
 export function TimelineProvider({ children }: { children: ReactNode }) {
+  // Record state changes from the start, not from when the Dashboard first opens.
+  useEffect(() => startStateHistory(), []);
   const skipNextCheckpointHydrationRef = useRef(false);
   const [source, setSource] = useState<TimelineSource>("live");
   const [mode, setMode] = useState<TimelineMode>("live");
@@ -202,11 +206,12 @@ export function TimelineProvider({ children }: { children: ReactNode }) {
 
       if (mode === "live") {
         // Extend collection start to include cold-store history.
-        const hotOldest  = stats.oldestSample;
-        const coldOldest = coldExtent?.startMs ?? null;
-        const extendedStart =
-          hotOldest !== null && coldOldest !== null ? Math.min(hotOldest, coldOldest)
-          : hotOldest ?? coldOldest;
+        const extendedStart = liveCollectionStart(
+          stats.oldestSample,
+          stats.newestSample,
+          dataStore.getRetentionWindow(),
+          coldExtent?.startMs ?? null,
+        );
 
         setCollectionStartMs(extendedStart);
         setCollectionEndMs(stats.newestSample);
@@ -318,7 +323,7 @@ export function TimelineProvider({ children }: { children: ReactNode }) {
     setMode("live");
     const stats = dataStore.getStats("live");
     setLatestLiveDataMs(stats.newestSample);
-    setCollectionStartMs(stats.oldestSample);
+    setCollectionStartMs(liveCollectionStart(stats.oldestSample, stats.newestSample, dataStore.getRetentionWindow()));
     setCollectionEndMs(stats.newestSample);
     if (stats.newestSample !== null) {
       setSelectedTimeMs(stats.newestSample);
@@ -334,7 +339,7 @@ export function TimelineProvider({ children }: { children: ReactNode }) {
     setMode("live");
     const stats = dataStore.getStats("live");
     setLatestLiveDataMs(stats.newestSample);
-    setCollectionStartMs(stats.oldestSample);
+    setCollectionStartMs(liveCollectionStart(stats.oldestSample, stats.newestSample, dataStore.getRetentionWindow()));
     setCollectionEndMs(stats.newestSample);
     if (stats.newestSample !== null) {
       setSelectedTimeMs(stats.newestSample);
