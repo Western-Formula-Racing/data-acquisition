@@ -17,6 +17,7 @@ import {
   type ModuleId,
 } from '../components/accumulator';
 import { BatteryStatus } from '../components/accumulator/BatteryStatus';
+import DbcMismatchAlert from '../components/DbcMismatchAlert';
 import DraggablePlot from '../components/DraggablePlot';
 import { type PlotSignal } from '../components/PlotManager';
 import { dataStore } from '../lib/DataStore';
@@ -102,6 +103,8 @@ export default function Accumulator() {
             >
               <HelpCircle size={16} />
             </button>
+            {/* The pack's messages are the likeliest to change with the BMS firmware. */}
+            <DbcMismatchAlert className="ml-auto" />
           </div>
 
           {/* Alert Panel + Charging Curve in 2-column layout */}
