@@ -28,13 +28,15 @@ export interface SimulationState {
 export const SIMULATION_SPEEDS = [0.5, 1, 2, 4] as const;
 
 const TICK_MS = 50;
+/** On screen, frames this late are skipped: the page can't keep up, so it shows the present. */
+const MAX_LAG_MS = 1000;
 /**
  * A hidden tab's timers run once a second, and after five minutes as little as once a
- * minute. A late tick sends the frames it owes, which used to be skipped and drew straight
- * lines over the gap. Past this much, as after the laptop slept, it skips ahead instead.
+ * minute. What a hidden spell missed is sent rather than skipped, which drew straight lines
+ * over the gap, up to this far back. Past it, as after the laptop slept, it skips ahead.
  */
-const MAX_LAG_MS = 90_000;
-/** While the page is on screen a backlog goes out in slices, so it doesn't stall. */
+const MAX_HIDDEN_LAG_MS = 90_000;
+/** Back on screen, what's owed goes out in slices, so it doesn't stall the page. */
 const MAX_FRAMES_PER_TICK_VISIBLE = 5_000;
 /** Hidden, a tick may be a minute apart; this is about a minute of the 2025 log at 1x. */
 const MAX_FRAMES_PER_TICK_HIDDEN = 120_000;
@@ -131,6 +133,9 @@ let index = 0;
 let anchorLog = 0;
 let anchorWall = 0;
 let batchesThisSecond = 0;
+/** Frames up to this log time were due while the tab was hidden, so they're sent, not skipped. */
+let owedUntilLog = -Infinity;
+let lastTickHidden = false;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 let statsTimer: ReturnType<typeof setInterval> | null = null;
 /** Bumped by every start and stop, so a slow load can't start after it was cancelled. */
@@ -145,10 +150,21 @@ function tick() {
     index = 0;
     anchorLog = times[0];
     anchorWall = performance.now();
+    owedUntilLog = -Infinity;
   }
   const now = logNow();
-  const maxFrames = document.visibilityState === "hidden" ? MAX_FRAMES_PER_TICK_HIDDEN : MAX_FRAMES_PER_TICK_VISIBLE;
-  const { start, end } = dueRange(times, index, now, MAX_LAG_MS * state.speed, maxFrames);
+  const hidden = document.visibilityState === "hidden";
+  // The first tick back on screen still owes what built up since the last hidden one.
+  if (hidden || lastTickHidden) owedUntilLog = now;
+  lastTickHidden = hidden;
+  const owed = index < times.length && times[index] <= owedUntilLog;
+  const { start, end } = dueRange(
+    times,
+    index,
+    now,
+    (hidden || owed ? MAX_HIDDEN_LAG_MS : MAX_LAG_MS) * state.speed,
+    hidden ? MAX_FRAMES_PER_TICK_HIDDEN : owed ? MAX_FRAMES_PER_TICK_VISIBLE : Infinity
+  );
   index = end;
   if (end <= start) return;
 
@@ -222,6 +238,8 @@ export async function startSimulation(file: File): Promise<void> {
   anchorLog = times[0];
   anchorWall = performance.now();
   batchesThisSecond = 0;
+  owedUntilLog = -Infinity;
+  lastTickHidden = false;
 
   webSocketService.setSimulating(true);
   dataStore.clear("live");
