@@ -1,7 +1,7 @@
 /**
  * CellGrid Component
  * 
- * Displays 20 cell voltages in a 5×4 grid with color-coded heatmap visualization.
+ * Displays a module's cell voltages, as many as the DBC has, as a color-coded heatmap grid.
  * Each cell shows voltage value with color ranging from green (nominal) to red (out of range).
  * Updates at 1Hz to reduce power consumption, showing 1s min/max in tooltip.
  */
@@ -13,7 +13,7 @@ import { useTimelineCursor } from '../../context/TimelineContext';
 import { useAccumulatorContext } from './AccumulatorContext';
 import {
     type ModuleId,
-    CELLS_PER_MODULE,
+    cellCount,
     getCellSignalInfo,
     getVoltageColor,
     ALERT_THRESHOLDS,
@@ -101,7 +101,10 @@ function Cell({ moduleId, cellIndex, stats, onClick }: {
 
 // Hook to get all cell stats with 1s throttled updates
 function useCellStats(moduleId: ModuleId): Map<number, CellStats> {
-    const { mode, selectedTimeMs } = useTimelineCursor();
+    const { mode, selectedTimeMs: cursorTimeMs } = useTimelineCursor();
+    // Live, the cursor moves with every new sample, which restarted this effect before its
+    // 1 s timer could fire. Only a paused cursor matters here.
+    const selectedTimeMs = mode === "paused" ? cursorTimeMs : 0;
     const [cellStats, setCellStats] = useState<Map<number, CellStats>>(new Map());
     const statsAccumulator = useRef<Map<number, number[]>>(new Map());
 
@@ -110,7 +113,7 @@ function useCellStats(moduleId: ModuleId): Map<number, CellStats> {
         // to accumulate, so min/max collapse to the value at the cursor.
         if (mode === "paused") {
             const cursorStats = new Map<number, CellStats>();
-            for (let i = 1; i <= CELLS_PER_MODULE; i++) {
+            for (let i = 1; i <= cellCount(moduleId); i++) {
                 const { msgId, signalName } = getCellSignalInfo(moduleId, i);
                 const latest = readLatest(msgId, mode, selectedTimeMs);
                 const current = latest?.data[signalName]?.sensorReading ?? null;
@@ -125,7 +128,7 @@ function useCellStats(moduleId: ModuleId): Map<number, CellStats> {
         const interval = setInterval(() => {
             const newStats = new Map<number, CellStats>();
 
-            for (let i = 1; i <= CELLS_PER_MODULE; i++) {
+            for (let i = 1; i <= cellCount(moduleId); i++) {
                 const { msgId, signalName } = getCellSignalInfo(moduleId, i);
                 const latest = dataStore.getLatest(msgId);
                 const current = latest?.data[signalName]?.sensorReading ?? null;
@@ -152,7 +155,7 @@ function useCellStats(moduleId: ModuleId): Map<number, CellStats> {
         const unsubscribe = dataStore.subscribe((updatedMsgId) => {
             if (!updatedMsgId) return;
 
-            for (let i = 1; i <= CELLS_PER_MODULE; i++) {
+            for (let i = 1; i <= cellCount(moduleId); i++) {
                 const { msgId, signalName } = getCellSignalInfo(moduleId, i);
                 if (msgId === updatedMsgId) {
                     const latest = dataStore.getLatest(msgId);
@@ -176,15 +179,26 @@ function useCellStats(moduleId: ModuleId): Map<number, CellStats> {
 }
 
 export default function CellGrid({ moduleId, onCellClick }: CellGridProps) {
+    const count = cellCount(moduleId);
     const cellIndices = useMemo(() =>
-        Array.from({ length: CELLS_PER_MODULE }, (_, i) => i + 1),
-        []
+        Array.from({ length: count }, (_, i) => i + 1),
+        [count]
     );
+    // Five across for the usual 20 cells; wider for more, keeping cells about square.
+    const columns = count <= 20 ? 5 : Math.ceil(count / 4);
+    const rows = Math.max(1, Math.ceil(count / columns));
 
     const cellStats = useCellStats(moduleId);
 
     return (
-        <div className="grid grid-cols-5 grid-rows-4 gap-1 w-full aspect-[5/3]">
+        <div
+            className="grid gap-1 w-full"
+            style={{
+                gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+                aspectRatio: `${columns} / ${rows * 0.75}`,
+            }}
+        >
             {cellIndices.map((cellIndex) => (
                 <Cell
                     key={cellIndex}

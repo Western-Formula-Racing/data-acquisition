@@ -1,7 +1,7 @@
 /**
  * ThermistorBar Component
  * 
- * Displays 18 thermistor readings as a horizontal bar with temperature-based coloring.
+ * Displays a module's thermistor readings, as many as the DBC has, as a bar with temperature-based coloring.
  * Shows min/avg/max temperatures and highlights hot spots.
  * Updates at 1Hz to reduce power consumption.
  */
@@ -13,7 +13,7 @@ import { useTimelineCursor } from '../../context/TimelineContext';
 import { useAccumulatorContext } from './AccumulatorContext';
 import {
     type ModuleId,
-    THERMISTORS_PER_MODULE,
+    thermistorCount,
     getThermistorSignalInfo,
     getTemperatureColor,
     ALERT_THRESHOLDS,
@@ -67,7 +67,10 @@ function useThermistorStats(moduleId: ModuleId): {
     readings: Map<number, number | null>;
     aggregate: AggregateStats;
 } {
-    const { mode, selectedTimeMs } = useTimelineCursor();
+    const { mode, selectedTimeMs: cursorTimeMs } = useTimelineCursor();
+    // Live, the cursor moves with every new sample, which restarted this effect before its
+    // 1 s timer could fire. Only a paused cursor matters here.
+    const selectedTimeMs = mode === "paused" ? cursorTimeMs : 0;
     const [readings, setReadings] = useState<Map<number, number | null>>(new Map());
     const statsAccumulator = useRef<Map<number, number[]>>(new Map());
 
@@ -75,7 +78,7 @@ function useThermistorStats(moduleId: ModuleId): {
         // Paused/scrubbing: read each thermistor at the cursor time.
         if (mode === "paused") {
             const cursorReadings = new Map<number, number | null>();
-            for (let i = 1; i <= THERMISTORS_PER_MODULE; i++) {
+            for (let i = 1; i <= thermistorCount(moduleId); i++) {
                 const { msgId, signalName } = getThermistorSignalInfo(moduleId, i);
                 const latest = readLatest(msgId, mode, selectedTimeMs);
                 cursorReadings.set(i, latest?.data[signalName]?.sensorReading ?? null);
@@ -90,7 +93,7 @@ function useThermistorStats(moduleId: ModuleId): {
             const newReadings = new Map<number, number | null>();
             const validTemps: number[] = [];
 
-            for (let i = 1; i <= THERMISTORS_PER_MODULE; i++) {
+            for (let i = 1; i <= thermistorCount(moduleId); i++) {
                 const { msgId, signalName } = getThermistorSignalInfo(moduleId, i);
                 const latest = dataStore.getLatest(msgId);
                 const current = latest?.data[signalName]?.sensorReading ?? null;
@@ -111,7 +114,7 @@ function useThermistorStats(moduleId: ModuleId): {
         const unsubscribe = dataStore.subscribe((updatedMsgId) => {
             if (!updatedMsgId) return;
 
-            for (let i = 1; i <= THERMISTORS_PER_MODULE; i++) {
+            for (let i = 1; i <= thermistorCount(moduleId); i++) {
                 const { msgId, signalName } = getThermistorSignalInfo(moduleId, i);
                 if (msgId === updatedMsgId) {
                     const latest = dataStore.getLatest(msgId);
@@ -149,9 +152,10 @@ function useThermistorStats(moduleId: ModuleId): {
 }
 
 export default function ThermistorBar({ moduleId }: ThermistorBarProps) {
+    const count = thermistorCount(moduleId);
     const thermistorIndices = useMemo(() =>
-        Array.from({ length: THERMISTORS_PER_MODULE }, (_, i) => i + 1),
-        []
+        Array.from({ length: count }, (_, i) => i + 1),
+        [count]
     );
 
     const { readings, aggregate } = useThermistorStats(moduleId);

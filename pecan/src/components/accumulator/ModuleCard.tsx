@@ -13,8 +13,8 @@ import CellGrid from './CellGrid';
 import ThermistorBar from './ThermistorBar';
 import {
     type ModuleId,
-    CELLS_PER_MODULE,
-    THERMISTORS_PER_MODULE,
+    cellCount,
+    thermistorCount,
     getCellSignalInfo,
     getThermistorSignalInfo,
     ALERT_THRESHOLDS,
@@ -48,7 +48,10 @@ interface ModuleStats {
 
 // Hook to calculate module stats at 1Hz
 function useModuleStats(moduleId: ModuleId): ModuleStats {
-    const { mode, selectedTimeMs } = useTimelineCursor();
+    const { mode, selectedTimeMs: cursorTimeMs } = useTimelineCursor();
+    // Live, the cursor moves with every new sample, which restarted this effect before its
+    // 1 s timer could fire. Only a paused cursor matters here.
+    const selectedTimeMs = mode === "paused" ? cursorTimeMs : 0;
     const [stats, setStats] = useState<ModuleStats>({
         voltageStats: null,
         tempStats: null,
@@ -59,7 +62,7 @@ function useModuleStats(moduleId: ModuleId): ModuleStats {
         const computeStats = () => {
             // Collect all cell voltages
             const cellReadings: number[] = [];
-            for (let i = 1; i <= CELLS_PER_MODULE; i++) {
+            for (let i = 1; i <= cellCount(moduleId); i++) {
                 const { msgId, signalName } = getCellSignalInfo(moduleId, i);
                 const latest = readLatest(msgId, mode, selectedTimeMs);
                 const value = latest?.data[signalName]?.sensorReading;
@@ -68,7 +71,7 @@ function useModuleStats(moduleId: ModuleId): ModuleStats {
 
             // Collect all thermistor readings
             const tempReadings: number[] = [];
-            for (let i = 1; i <= THERMISTORS_PER_MODULE; i++) {
+            for (let i = 1; i <= thermistorCount(moduleId); i++) {
                 const { msgId, signalName } = getThermistorSignalInfo(moduleId, i);
                 const latest = readLatest(msgId, mode, selectedTimeMs);
                 const value = latest?.data[signalName]?.sensorReading;

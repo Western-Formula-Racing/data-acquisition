@@ -1,83 +1,118 @@
 /**
- * Accumulator Types and Constants
- * 
- * Defines sensor naming patterns, module configuration, and alert thresholds
- * for the 5-module accumulator pack monitoring system.
+ * Accumulator types, layout and alert thresholds.
+ *
+ * The layout comes from the loaded DBC, by signal name, so it follows the BMS boards:
+ * cells named like M1_Cell1 or M1_Cell1_Voltage, thermistors like M1_Therm1 or
+ * M1_Thermistor1. The older TORCH boards and the current MOBO boards both fit.
  */
 
-import { formatCanId } from '../../utils/canProcessor';
+import { getActiveDbcSignals, type DbcSignalRef } from '../../utils/canProcessor';
 
-// Module identifiers
-export const MODULE_IDS = ['M1', 'M2', 'M3', 'M4', 'M5'] as const;
-export type ModuleId = typeof MODULE_IDS[number];
+/** A module's name as the DBC writes it, e.g. "M1". */
+export type ModuleId = string;
 
-// Sensor counts per module
-export const CELLS_PER_MODULE = 20;
-export const THERMISTORS_PER_MODULE = 18;
-
-// DBC Message structure
-// Each voltage message contains 4 cells, 5 messages per module
-// Each temp message contains 4 thermistors (last one has only 2)
-export const CELLS_PER_VOLTAGE_MSG = 4;
-export const THERMISTORS_PER_TEMP_MSG = 4;
-
-// CAN ID base values from DBC file (numeric IDs, not message names)
-// DataStore indexes by numeric CAN ID string, e.g., "1006"
-// Voltage message base IDs: M1=1006, M2=1011, M3=1016, M4=1021, M5=1026
-// Temp message base IDs: M1=1031, M2=1036, M3=1041, M4=1046, M5=1051
-const VOLTAGE_BASE_ID: Record<ModuleId, number> = {
-    M1: 1006,
-    M2: 1011,
-    M3: 1016,
-    M4: 1021,
-    M5: 1026,
-};
-
-const TEMP_BASE_ID: Record<ModuleId, number> = {
-    M1: 1031,
-    M2: 1036,
-    M3: 1041,
-    M4: 1046,
-    M5: 1051,
-};
-
-/**
- * Get the numeric CAN ID and signal name for a specific cell voltage.
- * 
- * DBC Format:
- * - CAN ID 1006 (TORCH_M1_V1) contains M1_Cell1_Voltage through M1_Cell4_Voltage
- * - CAN ID 1007 (TORCH_M1_V2) contains M1_Cell5_Voltage through M1_Cell8_Voltage
- * - etc.
- */
-export function getCellSignalInfo(module: ModuleId, cellIndex: number): { msgId: string; signalName: string } {
-    const msgNum = Math.ceil(cellIndex / CELLS_PER_VOLTAGE_MSG) - 1; // 0-indexed offset
-    const canId = VOLTAGE_BASE_ID[module] + msgNum;
-    const signalName = `${module}_Cell${cellIndex}_Voltage`;
-    return { msgId: formatCanId(canId), signalName };
+export interface SignalLocation {
+    msgId: string;
+    signalName: string;
 }
 
-/**
- * Get the numeric CAN ID and signal name for a specific thermistor.
- * 
- * DBC Format:
- * - CAN ID 1031 (TORCH_M1_T1) contains M1_Thermistor1 through M1_Thermistor4
- * - CAN ID 1032 (TORCH_M1_T2) contains M1_Thermistor5 through M1_Thermistor8
- * - etc.
- */
-export function getThermistorSignalInfo(module: ModuleId, thermistorIndex: number): { msgId: string; signalName: string } {
-    const msgNum = Math.ceil(thermistorIndex / THERMISTORS_PER_TEMP_MSG) - 1; // 0-indexed offset
-    const canId = TEMP_BASE_ID[module] + msgNum;
-    const signalName = `${module}_Thermistor${thermistorIndex}`;
-    return { msgId: formatCanId(canId), signalName };
+export interface ModuleLayout {
+    id: ModuleId;
+    /** By cell number; cells[0] is cell 1. Gaps in the DBC's numbering are null. */
+    cells: Array<SignalLocation | null>;
+    thermistors: Array<SignalLocation | null>;
 }
 
-// Legacy functions for backwards compatibility
-export function getCellSignalName(module: ModuleId, cellIndex: number): string {
-    return `${module}_Cell${cellIndex}_Voltage`;
+export interface AccumulatorLayout {
+    modules: ModuleLayout[];
+    /** Pack-wide temperatures the BMS works out itself, where the DBC has them. */
+    packMaxTemp: SignalLocation | null;
+    packMinTemp: SignalLocation | null;
 }
 
-export function getThermistorSignalName(module: ModuleId, thermistorIndex: number): string {
-    return `${module}_Thermistor${thermistorIndex}`;
+const CELL_PATTERN = /^M(\d+)_Cell(\d+)(?:_Voltage)?$/i;
+const THERMISTOR_PATTERN = /^M(\d+)_(?:Thermistor|Therm)(\d+)$/i;
+const PACK_MAX_TEMP_PATTERN = /^(?:Pack_?)?Max_?Temp(?:erature)?$/i;
+const PACK_MIN_TEMP_PATTERN = /^(?:Pack_?)?Min_?Temp(?:erature)?$/i;
+
+/** Works out the modules, cells and thermistors from a DBC's signal list. */
+export function accumulatorLayoutFrom(signals: ReadonlyArray<DbcSignalRef>): AccumulatorLayout {
+    const modules = new Map<number, { cells: Map<number, SignalLocation>; thermistors: Map<number, SignalLocation> }>();
+    const moduleOf = (n: number) => {
+        let m = modules.get(n);
+        if (!m) modules.set(n, (m = { cells: new Map(), thermistors: new Map() }));
+        return m;
+    };
+    let packMaxTemp: SignalLocation | null = null;
+    let packMinTemp: SignalLocation | null = null;
+    for (const signal of signals) {
+        const location = { msgId: signal.msgID, signalName: signal.signalName };
+        const cell = CELL_PATTERN.exec(signal.signalName);
+        if (cell) {
+            moduleOf(Number(cell[1])).cells.set(Number(cell[2]), location);
+            continue;
+        }
+        const therm = THERMISTOR_PATTERN.exec(signal.signalName);
+        if (therm) {
+            moduleOf(Number(therm[1])).thermistors.set(Number(therm[2]), location);
+            continue;
+        }
+        if (!packMaxTemp && PACK_MAX_TEMP_PATTERN.test(signal.signalName)) packMaxTemp = location;
+        else if (!packMinTemp && PACK_MIN_TEMP_PATTERN.test(signal.signalName)) packMinTemp = location;
+    }
+    const byNumber = (map: Map<number, SignalLocation>) => {
+        const count = map.size === 0 ? 0 : Math.max(...map.keys());
+        return Array.from({ length: count }, (_, i) => map.get(i + 1) ?? null);
+    };
+    return {
+        modules: [...modules.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([n, m]) => ({ id: `M${n}`, cells: byNumber(m.cells), thermistors: byNumber(m.thermistors) })),
+        packMaxTemp,
+        packMinTemp,
+    };
+}
+
+let layoutSignals: ReadonlyArray<DbcSignalRef> | null = null;
+let layout: AccumulatorLayout = { modules: [], packMaxTemp: null, packMinTemp: null };
+
+/** The layout for the loaded DBC, worked out again only when the DBC changes. */
+export function getAccumulatorLayout(): AccumulatorLayout {
+    const signals = getActiveDbcSignals();
+    if (signals !== layoutSignals) {
+        layoutSignals = signals;
+        layout = accumulatorLayoutFrom(signals);
+    }
+    return layout;
+}
+
+export function getModuleIds(): ModuleId[] {
+    return getAccumulatorLayout().modules.map((m) => m.id);
+}
+
+function moduleLayout(moduleId: ModuleId): ModuleLayout | undefined {
+    return getAccumulatorLayout().modules.find((m) => m.id === moduleId);
+}
+
+export function cellCount(moduleId: ModuleId): number {
+    return moduleLayout(moduleId)?.cells.length ?? 0;
+}
+
+export function thermistorCount(moduleId: ModuleId): number {
+    return moduleLayout(moduleId)?.thermistors.length ?? 0;
+}
+
+// A cell the DBC skips gets an empty message ID, which never has data.
+const MISSING = (signalName: string): SignalLocation => ({ msgId: '', signalName });
+
+/** Where a cell's voltage is, by module and cell number (from 1). */
+export function getCellSignalInfo(moduleId: ModuleId, cellIndex: number): SignalLocation {
+    return moduleLayout(moduleId)?.cells[cellIndex - 1] ?? MISSING(`${moduleId}_Cell${cellIndex}`);
+}
+
+/** Where a thermistor's reading is, by module and thermistor number (from 1). */
+export function getThermistorSignalInfo(moduleId: ModuleId, thermistorIndex: number): SignalLocation {
+    return moduleLayout(moduleId)?.thermistors[thermistorIndex - 1] ?? MISSING(`${moduleId}_Therm${thermistorIndex}`);
 }
 
 // Alert thresholds (configurable defaults)

@@ -10,10 +10,10 @@ import { readLatest } from '../../lib/cursorRead';
 import { useTimelineCursor } from '../../context/TimelineContext';
 import { useAccumulatorContext } from './AccumulatorContext';
 import {
-    MODULE_IDS,
+    getModuleIds,
     type ModuleId,
-    CELLS_PER_MODULE,
-    THERMISTORS_PER_MODULE,
+    cellCount,
+    thermistorCount,
     getCellSignalInfo,
     getThermistorSignalInfo,
     ALERT_THRESHOLDS,
@@ -76,7 +76,10 @@ function AlertIndicator({ label, state, onClick }: AlertIndicatorProps) {
 
 // Hook to collect all readings and compute alert states at 1Hz
 function useAlertStates() {
-    const { mode, selectedTimeMs } = useTimelineCursor();
+    const { mode, selectedTimeMs: cursorTimeMs } = useTimelineCursor();
+    // Live, the cursor moves with every new sample, which restarted this effect before its
+    // 1 s timer could fire. Only a paused cursor matters here.
+    const selectedTimeMs = mode === "paused" ? cursorTimeMs : 0;
     const [alertData, setAlertData] = useState<{
         voltageDiff: AlertState;
         overTemp: AlertState;
@@ -111,9 +114,9 @@ function useAlertStates() {
             const allVoltages: { sensor: string; value: number | null; moduleId: ModuleId }[] = [];
             const moduleAvgVoltages: { moduleId: ModuleId; avg: number }[] = [];
 
-            for (const moduleId of MODULE_IDS) {
+            for (const moduleId of getModuleIds()) {
                 const moduleVoltages: number[] = [];
-                for (let i = 1; i <= CELLS_PER_MODULE; i++) {
+                for (let i = 1; i <= cellCount(moduleId); i++) {
                     const { msgId, signalName } = getCellSignalInfo(moduleId, i);
                     const latest = readLatest(msgId, mode, selectedTimeMs);
                     const value = latest?.data[signalName]?.sensorReading ?? null;
@@ -130,8 +133,8 @@ function useAlertStates() {
             // Collect all thermistor readings
             const allTemps: { sensor: string; value: number | null; moduleId: ModuleId }[] = [];
 
-            for (const moduleId of MODULE_IDS) {
-                for (let i = 1; i <= THERMISTORS_PER_MODULE; i++) {
+            for (const moduleId of getModuleIds()) {
+                for (let i = 1; i <= thermistorCount(moduleId); i++) {
                     const { msgId, signalName } = getThermistorSignalInfo(moduleId, i);
                     const latest = readLatest(msgId, mode, selectedTimeMs);
                     allTemps.push({ sensor: signalName, value: latest?.data[signalName]?.sensorReading ?? null, moduleId });
@@ -253,7 +256,7 @@ function useAlertStates() {
             const extractIndex = (sensor: string, type: 'cell' | 'thermistor'): number => {
                 const match = type === 'cell'
                     ? sensor.match(/Cell(\d+)/)
-                    : sensor.match(/Thermistor(\d+)/);
+                    : sensor.match(/(?:Thermistor|Therm)(\d+)/);
                 return match ? parseInt(match[1], 10) : 0;
             };
 

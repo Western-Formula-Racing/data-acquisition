@@ -18,9 +18,9 @@ import {
 import { readHistory } from '../../lib/cursorRead';
 import { useTimelineCursor } from '../../context/TimelineContext';
 import {
-    MODULE_IDS,
-    CELLS_PER_MODULE,
-    THERMISTORS_PER_MODULE,
+    getModuleIds,
+    cellCount,
+    thermistorCount,
     getCellSignalInfo,
     getThermistorSignalInfo,
 } from './AccumulatorTypes';
@@ -39,7 +39,10 @@ interface ChartDataPoint {
 export default function ChargingCurve({
     timeWindowMs = 300000
 }: ChargingCurveProps) {
-    const { mode, selectedTimeMs } = useTimelineCursor();
+    const { mode, selectedTimeMs: cursorTimeMs } = useTimelineCursor();
+    // Live, the cursor moves with every new sample, which restarted this effect before its
+    // 1 s timer could fire. Only a paused cursor matters here.
+    const selectedTimeMs = mode === "paused" ? cursorTimeMs : 0;
     const [data, setData] = useState<ChartDataPoint[]>([]);
 
     const chartColors = useMemo(() => {
@@ -64,8 +67,8 @@ export default function ChargingCurve({
             const historyCache = new Map<string, ReturnType<typeof readHistory>>();
 
             // Collect data from all modules
-            for (const moduleId of MODULE_IDS) {
-                for (let i = 1; i <= CELLS_PER_MODULE; i++) {
+            for (const moduleId of getModuleIds()) {
+                for (let i = 1; i <= cellCount(moduleId); i++) {
                     const { msgId, signalName } = getCellSignalInfo(moduleId, i);
                     
                     // Get history from cache or fetch and cache it
@@ -84,7 +87,7 @@ export default function ChargingCurve({
                     }
                 }
 
-                for (let i = 1; i <= THERMISTORS_PER_MODULE; i++) {
+                for (let i = 1; i <= thermistorCount(moduleId); i++) {
                     const { msgId, signalName } = getThermistorSignalInfo(moduleId, i);
                     
                     // Get history from cache or fetch and cache it

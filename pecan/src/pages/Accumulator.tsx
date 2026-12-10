@@ -10,7 +10,8 @@ import {
   ModuleCard,
   MasterAlertPanel,
   ChargingCurve,
-  MODULE_IDS,
+  getModuleIds,
+  getAccumulatorLayout,
   AccumulatorProvider,
   getCellSignalInfo,
   type ModuleId,
@@ -42,6 +43,19 @@ const TOUR_STEPS: TourStep[] = [
     position: "right"
   }
 ];
+
+/** E.g. "5 modules, 28 cells and 20 thermistors each, from the loaded DBC". */
+function layoutSummary(): string {
+  const { modules } = getAccumulatorLayout();
+  if (modules.length === 0) return "";
+  const describe = (counts: number[], what: string) => {
+    const unique = [...new Set(counts)];
+    return unique.length === 1 ? `${unique[0]} ${what}` : `${Math.min(...counts)}–${Math.max(...counts)} ${what}`;
+  };
+  const cells = describe(modules.map((m) => m.cells.length), "cells");
+  const therms = describe(modules.map((m) => m.thermistors.length), "thermistors");
+  return `${modules.length} modules, ${cells} and ${therms} each, from the loaded DBC`;
+}
 
 export default function Accumulator() {
   // Time window for charging curve (5 minutes default)
@@ -119,9 +133,16 @@ export default function Accumulator() {
             </div>
           </div>
 
+          {getModuleIds().length === 0 && (
+            <div className="rounded-lg border-[1px] border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+              The loaded DBC has no accumulator signals. Cells need names like <code>M1_Cell1</code> and
+              thermistors like <code>M1_Therm1</code>.
+            </div>
+          )}
+
           {/* Module Cards Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {MODULE_IDS.map((moduleId, index) => (
+            {getModuleIds().map((moduleId, index) => (
               <ModuleCard
                 key={moduleId}
                 id={index === 0 ? "accu-module-cards" : undefined}
@@ -134,7 +155,7 @@ export default function Accumulator() {
 
           {/* Info footer */}
           <div className="text-center text-gray-500 text-xs py-4">
-            <p>Monitoring 5 modules × (20 series-cell voltage measurements + 18 thermistors per module) = 190 sensors</p>
+            <p>{layoutSummary()}</p>
             <p className="mt-1">
               Alert thresholds: Voltage diff &gt;0.2V | Temp &gt;55°C | Module imbalance &gt;0.5V | Low cell &lt;3.0V
             </p>
