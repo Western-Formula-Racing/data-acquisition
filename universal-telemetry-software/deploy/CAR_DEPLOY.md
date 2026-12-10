@@ -43,7 +43,7 @@ The telemetry service above records no CAN frames. Install the on-board CAN reco
 
 ## Car Pi temperature
 
-The telemetry service reads the Pi's CPU temperature every second and sends it to the base, which shows it in PECAN's System Link. It never goes on the CAN bus. Every 5 s it also adds a row to `~/car-pi-stats/run-NNNNNN.csv`, one file per service start, with `pi_time_ms,uptime_s,cpu_temp_c`. Set `PI_STATS_DIR` in the service to keep them elsewhere. The Pi's clock can be wrong at boot, so `uptime_s`, counted from boot, is the reliable time within a file.
+The telemetry service reads the Pi's CPU temperature every second and sends it to the base, which shows it in PECAN's System Link. It never goes on the CAN bus. Each reading also goes in `~/car-pi-stats/run-NNNNNN.csv`, one file per service start, with `pi_time_ms,uptime_s,cpu_temp_c`. Set `PI_STATS_DIR` in the service to keep them elsewhere. The Pi's clock can be wrong at boot, so `uptime_s`, counted from boot, is the reliable time within a file.
 
 ---
 

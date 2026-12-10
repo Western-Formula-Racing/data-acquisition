@@ -19,7 +19,7 @@ from src.config import (
 )
 from src import redis_utils, utils
 from src.heartbeat import pump_pubsub_with_heartbeat, run_heartbeat_writer
-from src.pi_stats import (PI_STATS_ID, PI_STATS_INTERVAL_S, PI_STATS_LOG_EVERY, PiStatsLog,
+from src.pi_stats import (PI_STATS_ID, PI_STATS_INTERVAL_S, PiStatsLog,
                           is_pseudo_frame, pack_pi_stats, read_cpu_temp_c, unpack_pi_stats)
 from src.version import get_git_hash
 
@@ -486,14 +486,11 @@ class TelemetryNode:
         # since the CAN recorder only records the bus.
         async def pi_stats_sender():
             log = PiStatsLog()
-            count = 0
             while True:
                 try:
                     temp = read_cpu_temp_c()
                     await queue.put(CANMessage(self._corrected_time(), PI_STATS_ID, pack_pi_stats(temp)))
-                    if count % PI_STATS_LOG_EVERY == 0:
-                        log.write(temp)
-                    count += 1
+                    log.write(temp)
                 except Exception as e:
                     logger.debug(f"Car Pi stats failed: {e}")
                 await asyncio.sleep(PI_STATS_INTERVAL_S)

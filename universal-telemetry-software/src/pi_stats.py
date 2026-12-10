@@ -22,9 +22,8 @@ PI_STATS_ID = 0x40000001
 
 THERMAL_PATH = "/sys/class/thermal/thermal_zone0/temp"
 PI_STATS_DIR = os.path.expanduser(os.getenv("PI_STATS_DIR", "~/car-pi-stats"))
-# Sent every second; every fifth reading goes in the CSV.
+# Read every second, sent to the base and written to the CSV.
 PI_STATS_INTERVAL_S = 1.0
-PI_STATS_LOG_EVERY = 5
 
 # Bytes 0-1: CPU temperature in 0.01 °C, little-endian signed. Bytes 2-6: zero.
 # Byte 7: the layout's version, so the base can refuse one it doesn't know.
