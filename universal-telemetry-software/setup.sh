@@ -3,12 +3,13 @@
 #
 # Covers: system packages, GStreamer/gi bindings, CAN HAT setup (setup-socketcan.sh),
 # uv install, Python venv, car-telemetry and CAN recorder systemd services (car only),
-# static IP on eth0, WiFi routing priority, Tailscale, NoMachine.
+# static IP on eth0, WiFi routing priority, Tailscale.
 #
 # Usage: sudo ./setup.sh [--car | --base] [--wayland]
 #   --car      non-interactive car setup  (10.71.1.10, remote 10.71.1.20)
 #   --base     non-interactive base setup (10.71.1.20, remote 10.71.1.10)
-#   --wayland  switch the desktop to Wayland (Labwc), for NoMachine on a headless Pi.
+#   --wayland  switch the desktop to Wayland (Labwc). It was for NoMachine, which this no
+#              longer installs: the free edition ended with NoMachine 10.
 #              Remote Desktop (xrdp) sessions crashed on login after this on the car Pi.
 #   (omit --car/--base for an interactive role prompt)
 
@@ -188,20 +189,6 @@ else
 fi
 systemctl enable --now tailscaled
 warn "Run 'sudo tailscale up' to authenticate this node"
-
-# ── 10. NoMachine ─────────────────────────────────────────────────────────────
-hdr "NoMachine"
-if command -v nxserver &>/dev/null || dpkg -l nomachine &>/dev/null 2>&1; then
-    ok "NoMachine already installed"
-else
-    NX_URL="https://web9001.nomachine.com/download/9.4/Raspberry/nomachine_9.4.14_1_arm64.deb"
-    NX_DEB="/tmp/nomachine.deb"
-    echo "  Downloading NoMachine..."
-    curl -L "$NX_URL" -o "$NX_DEB"
-    dpkg -i "$NX_DEB"
-    rm -f "$NX_DEB"
-    ok "NoMachine installed"
-fi
 
 # ── Done ──────────────────────────────────────────────────────────────────────
 echo ""

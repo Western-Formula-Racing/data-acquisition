@@ -9,7 +9,7 @@ and runs a local WebSocket bridge on port 9080 for direct PECAN connections when
 
 ## First-time install
 
-`sudo ./setup.sh --car` does all of this, the CAN recorder install, and the rest of the Pi's setup (static IP, Tailscale, NoMachine). To install only the car services by hand:
+`sudo ./setup.sh --car` does all of this, the CAN recorder install, and the rest of the Pi's setup (static IP, Tailscale). To install only the car services by hand:
 
 ```bash
 # 1. Clone the repo
