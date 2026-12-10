@@ -693,6 +693,48 @@ export function getActiveDbcSignals(): DbcSignalRef[] {
   return signalList;
 }
 
+export interface DbcMessageRef {
+  msgID: string;
+  messageName: string;
+  /** The node the DBC says sends it; "Vector__XXX" when it doesn't say. */
+  sender: string;
+  /** GenMsgCycleTime, when the DBC gives one. 0 means it's sent on request, not on a cycle. */
+  cycleTimeMs: number | null;
+}
+
+const CYCLE_TIME_PATTERN = /^BA_\s+"GenMsgCycleTime"\s+BO_\s+(\d+)\s+(\d+)\s*;/gm;
+
+/** Every message in a DBC's text, with its sender and cycle time. candied drops the attributes, so they're read here. */
+export function dbcMessagesFrom(text: string): DbcMessageRef[] {
+  const cycleTimes = new Map<string, number>();
+  for (const match of text.matchAll(CYCLE_TIME_PATTERN)) {
+    cycleTimes.set(formatCanId(Number(match[1])), Number(match[2]));
+  }
+  const messages: DbcMessageRef[] = [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- candied's message type isn't exported
+  new Dbc().load(text).messages.forEach((message: any, messageName: string) => {
+    const msgID = formatCanId(message.id);
+    messages.push({ msgID, messageName, sender: message.sendingNode ?? "", cycleTimeMs: cycleTimes.get(msgID) ?? null });
+  });
+  return messages;
+}
+
+let messageListDbc: string | null = null;
+let messageList: DbcMessageRef[] = [];
+
+/** Every message in the active DBC. The same array comes back until the DBC changes. */
+export function getActiveDbcMessages(): DbcMessageRef[] {
+  if (messageListDbc === dbcFile) return messageList;
+  messageListDbc = dbcFile;
+  try {
+    messageList = dbcMessagesFrom(dbcFile);
+  } catch (error) {
+    console.warn("[getActiveDbcMessages] Could not parse the active DBC:", error);
+    messageList = [];
+  }
+  return messageList;
+}
+
 /**
  * Create a CAN processing pipeline
  * @returns Object with methods to process CAN messages
