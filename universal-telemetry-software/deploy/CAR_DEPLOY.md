@@ -22,7 +22,9 @@ sudo ./setup-socketcan.sh
 # 3. Install uv (if not already installed)
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
-# 4. Sync Python dependencies (needs internet; only once per code change)
+# 4. Sync Python dependencies (needs internet; only once per code change).
+#    lgpio has no wheel for Python 3.13, so uv builds it, which needs these:
+sudo apt install -y swig liblgpio-dev python3-dev build-essential
 uv sync
 
 # 5. Install the systemd service and stamp the current git hash into the installed copy

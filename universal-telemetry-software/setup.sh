@@ -74,8 +74,14 @@ echo ""
 # ── 1. System packages ────────────────────────────────────────────────────────
 hdr "System packages"
 apt-get update -qq
+# swig, liblgpio-dev, python3-dev and build-essential: lgpio (from rpi-lgpio) has
+# no wheel for Python 3.13, so uv sync builds it from source.
 apt-get install -y \
     can-utils \
+    swig \
+    liblgpio-dev \
+    python3-dev \
+    build-essential \
     python3-gi \
     python3-gst-1.0 \
     gstreamer1.0-tools \
