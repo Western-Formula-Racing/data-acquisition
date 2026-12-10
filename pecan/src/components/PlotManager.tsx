@@ -5,7 +5,7 @@ import { dataStore } from "../lib/DataStore";
 import { createGrafanaDashboard } from "../services/GrafanaService";
 import { useTimeline } from "../context/TimelineContext";
 import { getSignalAxisDef, getValueDefs, type DbcSignalRef } from "../utils/canProcessor";
-import { assignAxes, formatPlotValue, type PlotScale } from "../lib/plotScale";
+import { assignAxes, formatPlotValue, placeAxes, signalValueFormat, type PlotScale } from "../lib/plotScale";
 import { displayUnit } from "./systemlink/liveHooks";
 import SignalSearchBox from "./SignalSearchBox";
 
@@ -17,6 +17,10 @@ const STATE_OVERLAY_SIGNAL = "State";
 /** Line colours, chosen to stay apart from each other on dark and light backgrounds. */
 const PLOT_COLORS = ["#38bdf8", "#fb923c", "#a3e635", "#e879f9", "#facc15", "#2dd4bf", "#f87171"];
 const colorOf = (index: number) => PLOT_COLORS[index % PLOT_COLORS.length];
+
+/** Room for a y axis's tick labels: numbers, or state names like PRECHARGE_ENABLE. */
+const AXIS_WIDTH_PX = 46;
+const NAMED_AXIS_WIDTH_PX = 104;
 
 // Long enough to tell PRECHARGE_ENABLE from PRECHARGE_OK.
 const TICK_MAX_CHARS = 16;
@@ -109,6 +113,7 @@ function PlotManager({
       valueNames: getValueDefs(name),
     }));
     const units = signals.map((signal) => displayUnit(signal.unit || getSignalAxisDef(signal.signalName)?.unit));
+    const formats = signals.map((signal) => signalValueFormat(getSignalAxisDef(signal.signalName)));
 
     const updatePlot = () => {
       const windowEndMs = isLive ? Date.now() : cursorTimeMs;
@@ -319,7 +324,7 @@ function PlotManager({
               : { hovertemplate: `${signal.signalName}: %{y:.4~g}${unit ? " " + unit : ""}<extra></extra>` }),
           });
           const last = yData[yData.length - 1];
-          latest[index] = valueDefs?.[last] ?? formatPlotValue(last);
+          latest[index] = valueDefs?.[last] ?? formatPlotValue(last, formats[index].decimals);
         }
       });
 
@@ -328,16 +333,22 @@ function PlotManager({
         if (span && span.textContent !== latest[index]) span.textContent = latest[index];
       });
 
+      const placement = placeAxes(
+        axes.map((axis) => (axis.valueNames ? NAMED_AXIS_WIDTH_PX : AXIS_WIDTH_PX)),
+        el.clientWidth || 600,
+      );
+      const stacked = placement.placements.filter((p) => p.visible).length > 2;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const layout: any = {
         xaxis: {
+          domain: placement.domain,
           range: [-(timeWindowMs / 1000), 0],
           ticksuffix: "s",
           zeroline: false,
           gridcolor: gridColor,
           tickfont: { size: 10 },
         },
-        margin: { t: 6, r: 10, b: 22, l: 46 },
+        margin: { t: 6, r: placement.marginRightPx, b: 22, l: placement.marginLeftPx },
         paper_bgcolor: paperBg,
         plot_bgcolor: plotBg,
         font: { color: fontColor, size: 10 },
@@ -370,16 +381,22 @@ function PlotManager({
           cfg.tickmode = "array";
           cfg.tickvals = entries.map(([k]) => k);
           cfg.ticktext = entries.map(([, v]) => truncate(v));
-          if (i === 0) layout.margin.l = 104;
-          if (i === 1) layout.margin.r = 104;
         }
+        const place = placement.placements[i];
         if (i > 0) cfg.overlaying = "y";
-        if (i === 1) {
-          cfg.side = "right";
-          if (!axis.valueNames) layout.margin.r = 46;
+        cfg.side = place.side;
+        if (place.position !== null) {
+          cfg.anchor = "free";
+          cfg.position = place.position;
         }
-        // Past two axes there is no room for ticks; hovering still gives the values.
-        if (i >= 2) cfg.visible = false;
+        // With axes side by side, a line down each shows where one's labels end.
+        if (stacked) {
+          cfg.showline = true;
+          cfg.linecolor = only !== null ? colorOf(only) : fontColor;
+          cfg.linewidth = 1;
+        }
+        // Too narrow for this one's labels; hovering still gives the values.
+        if (!place.visible) cfg.visible = false;
         layout[i === 0 ? "yaxis" : `yaxis${i + 1}`] = cfg;
       });
 
@@ -437,7 +454,8 @@ function PlotManager({
                 ref={(span) => {
                   valueRefs.current[index] = span;
                 }}
-                className="tl-text font-mono font-semibold tabular-nums"
+                className="tl-text font-mono font-semibold tabular-nums text-right"
+                style={getValueDefs(signal.signalName) ? undefined : { minWidth: `${signalValueFormat(getSignalAxisDef(signal.signalName)).widthCh}ch` }}
               >
                 —
               </span>

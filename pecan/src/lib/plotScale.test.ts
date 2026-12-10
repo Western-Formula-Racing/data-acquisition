@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assignAxes, formatPlotValue, representableRange, signalPlotRange, type AxisLookup } from "./plotScale";
+import { assignAxes, formatPlotValue, placeAxes, representableRange, signalPlotRange, signalValueFormat, type AxisLookup } from "./plotScale";
 import type { SignalAxisDef } from "../utils/canProcessor";
 
 // Lines from the team DBC.
@@ -104,12 +104,73 @@ describe("assignAxes", () => {
   });
 });
 
+describe("signalValueFormat", () => {
+  it("takes its decimals from the DBC factor", () => {
+    expect(signalValueFormat(THROTTLE).decimals).toBe(2);
+    expect(signalValueFormat(CELL_V).decimals).toBe(3);
+    expect(signalValueFormat(MOTOR_SPEED).decimals).toBe(0);
+    expect(signalValueFormat({ factor: 0.05, offset: 0, length: 8 }).decimals).toBe(2);
+    expect(signalValueFormat({ factor: 0.0001, offset: 0, length: 16 }).decimals).toBe(3);
+  });
+
+  it("reserves room for the widest value, sign included", () => {
+    expect(signalValueFormat(MOTOR_SPEED).widthCh).toBe(6);
+    expect(signalValueFormat(BRAKE).widthCh).toBe(6);
+  });
+
+  it("guesses for signals the DBC doesn't describe", () => {
+    expect(signalValueFormat(null)).toEqual({ decimals: 2, widthCh: 7 });
+  });
+});
+
 describe("formatPlotValue", () => {
-  it("keeps about four significant digits", () => {
-    expect(formatPlotValue(4123.7)).toBe("4124");
-    expect(formatPlotValue(312.25)).toBe("312.3");
-    expect(formatPlotValue(3.14159)).toBe("3.14");
-    expect(formatPlotValue(0.4567)).toBe("0.457");
-    expect(formatPlotValue(0)).toBe("0");
+  it("keeps the same decimals through 0", () => {
+    expect(formatPlotValue(0.0123, 2)).toBe("0.01");
+    expect(formatPlotValue(0, 2)).toBe("0.00");
+    expect(formatPlotValue(-0.0123, 2)).toBe("-0.01");
+    expect(formatPlotValue(-0.001, 2)).toBe("0.00");
+    expect(formatPlotValue(4123.7, 0)).toBe("4124");
+  });
+});
+
+describe("placeAxes", () => {
+  it("puts one axis on the left with a bare right edge", () => {
+    expect(placeAxes([46], 600)).toEqual({
+      marginLeftPx: 46,
+      marginRightPx: 10,
+      domain: [0, 1],
+      placements: [{ side: "left", position: null, visible: true }],
+    });
+  });
+
+  it("puts a second axis on the right", () => {
+    const layout = placeAxes([46, 104], 600);
+    expect(layout.marginLeftPx).toBe(46);
+    expect(layout.marginRightPx).toBe(104);
+    expect(layout.domain).toEqual([0, 1]);
+    expect(layout.placements.map((p) => p.side)).toEqual(["left", "right"]);
+  });
+
+  it("stacks four axes, two a side, each outer one clear of the inner one's labels", () => {
+    const layout = placeAxes([46, 46, 46, 46], 692);
+    const inner = 692 - 46 - 46;
+    expect(layout.marginLeftPx).toBe(46);
+    expect(layout.marginRightPx).toBe(46);
+    expect(layout.domain[0]).toBeCloseTo(46 / inner);
+    expect(layout.domain[1]).toBeCloseTo(1 - 46 / inner);
+    expect(layout.placements.map((p) => p.visible)).toEqual([true, true, true, true]);
+    // The outer axes sit at the very edges of the area between the margins.
+    expect(layout.placements[2]).toEqual({ side: "left", position: 0, visible: true });
+    expect(layout.placements[3]).toEqual({ side: "right", position: 1, visible: true });
+  });
+
+  it("hides axes that would squeeze the lines into less than half the width", () => {
+    const layout = placeAxes([46, 46, 46, 46], 360);
+    expect(layout.placements.map((p) => p.visible)).toEqual([true, true, true, false]);
+    expect(layout.marginRightPx).toBe(46);
+  });
+
+  it("always shows the first two", () => {
+    expect(placeAxes([104, 104], 150).placements.every((p) => p.visible)).toBe(true);
   });
 });

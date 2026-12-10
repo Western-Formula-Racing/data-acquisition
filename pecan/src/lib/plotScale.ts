@@ -105,13 +105,94 @@ export function assignAxes(
   return { axisOf, axes };
 }
 
-/** A short reading for a plot header: about four significant digits. */
-export function formatPlotValue(value: number): string {
+/** How a signal's readings are written in a plot's header. */
+export interface ValueFormat {
+  decimals: number;
+  /** Characters to reserve, sign included, so the text doesn't shift as the value changes. */
+  widthCh: number;
+}
+
+const MAX_DECIMALS = 3;
+const MAX_WIDTH_CH = 9;
+
+/**
+ * One number of decimals per signal, from its DBC factor: a 0.01 factor gives 2, a factor
+ * of 1 gives none. Changing decimals with the value made the text jump, worst around 0.
+ * The width covers the signal's range, so a minus sign has room too.
+ */
+export function signalValueFormat(def: SignalAxisDef | null | undefined): ValueFormat {
+  let decimals = 2;
+  if (def?.factor !== undefined && def.factor !== 0) {
+    const factor = Math.abs(def.factor);
+    decimals = factor >= 1 ? 0 : Math.min(MAX_DECIMALS, Math.ceil(-Math.log10(factor) - 1e-9));
+  }
+  let bounds: [number, number] | null = null;
+  if (def?.min !== undefined && def?.max !== undefined && def.min < def.max) bounds = [def.min, def.max];
+  else bounds = representableRange(def);
+  const widthCh = bounds
+    ? Math.min(MAX_WIDTH_CH, Math.max(...bounds.map((b) => formatPlotValue(b, decimals).length)))
+    : 7;
+  return { decimals, widthCh };
+}
+
+export function formatPlotValue(value: number, decimals: number): string {
   if (!Number.isFinite(value)) return "—";
-  const abs = Math.abs(value);
-  if (abs >= 1000) return value.toFixed(0);
-  if (abs >= 100) return value.toFixed(1);
-  if (abs >= 1) return value.toFixed(2);
-  if (abs === 0) return "0";
-  return value.toFixed(3);
+  const text = value.toFixed(decimals);
+  // toFixed keeps the sign of a tiny negative value: "-0.00".
+  return /^-0\.?0*$/.test(text) ? text.slice(1) : text;
+}
+
+/** Where one y axis sits. */
+export interface AxisPlacement {
+  side: "left" | "right";
+  /** Across the plot, 0 to 1, for an axis outside another. Null sits on the plot's edge. */
+  position: number | null;
+  visible: boolean;
+}
+
+export interface AxesLayout {
+  marginLeftPx: number;
+  marginRightPx: number;
+  /** The x axis's share of the width between the margins, leaving room for the outer axes. */
+  domain: [number, number];
+  placements: AxisPlacement[];
+}
+
+/**
+ * Puts y axes on alternate sides, the first on the left, each new one outside the last.
+ * An axis's tick labels need `widthsPx[i]`. Axes that would leave the lines less than
+ * `minDataFraction` of the width stay hidden, though hovering still gives their values.
+ */
+export function placeAxes(widthsPx: number[], plotWidthPx: number, minDataFraction = 0.5, bareMarginPx = 10): AxesLayout {
+  let shown = Math.min(widthsPx.length, 2);
+  let used = widthsPx.slice(0, shown).reduce((a, b) => a + b, 0);
+  while (shown < widthsPx.length && used + widthsPx[shown] <= plotWidthPx * (1 - minDataFraction)) {
+    used += widthsPx[shown];
+    shown++;
+  }
+  const left: number[] = [];
+  const right: number[] = [];
+  for (let i = 0; i < shown; i++) (i % 2 === 0 ? left : right).push(i);
+
+  const sumOf = (ids: number[]) => ids.reduce((a, i) => a + widthsPx[i], 0);
+  // The outermost axis on each side has its labels in the margin; the rest are inside it.
+  const marginLeftPx = left.length > 0 ? widthsPx[left[left.length - 1]] : bareMarginPx;
+  const marginRightPx = right.length > 0 ? widthsPx[right[right.length - 1]] : bareMarginPx;
+  const innerPx = Math.max(1, plotWidthPx - marginLeftPx - marginRightPx);
+  const innerLeftPx = sumOf(left.slice(0, -1));
+  const innerRightPx = sumOf(right.slice(0, -1));
+  const domain: [number, number] = [innerLeftPx / innerPx, 1 - innerRightPx / innerPx];
+
+  const placements: AxisPlacement[] = widthsPx.map((_, i) => ({
+    side: i % 2 === 0 ? "left" : "right",
+    position: null,
+    visible: i < shown,
+  }));
+  left.forEach((axis, k) => {
+    if (k > 0) placements[axis].position = (innerLeftPx - sumOf(left.slice(0, k))) / innerPx;
+  });
+  right.forEach((axis, k) => {
+    if (k > 0) placements[axis].position = (innerPx - innerRightPx + sumOf(right.slice(0, k))) / innerPx;
+  });
+  return { marginLeftPx, marginRightPx, domain, placements };
 }
