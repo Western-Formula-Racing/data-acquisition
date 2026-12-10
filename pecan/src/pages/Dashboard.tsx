@@ -20,6 +20,7 @@ import TimelineBar from "../components/TimelineBar";
 import { useTimeline } from "../context/TimelineContext";
 import type { ReplayPlotLayout } from "../types/replay";
 import type { PlotScale } from "../lib/plotScale";
+import DbcMismatchAlert from "../components/DbcMismatchAlert";
 
 const Trace = lazy(() => import("./Trace"));
 
@@ -687,7 +688,8 @@ function Dashboard() {
         <TimelineBar plotLayouts={replayPlotLayoutsForExport} />
       </div>
 
-      <div role="tablist" aria-label="Dashboard views" className="dash-tabs shrink-0 px-3 md:px-4">
+      <div className="dash-tabs shrink-0 px-3 md:px-4">
+        <div role="tablist" aria-label="Dashboard views" className="flex gap-1">
         {DASH_TABS.map((t) => (
           <button
             key={t.id}
@@ -703,6 +705,9 @@ function Dashboard() {
             {t.id === "plots" && plots.length > 0 && <span className="dash-tab-count">{plots.length}</span>}
           </button>
         ))}
+        </div>
+        {/* Out of the way, but up for as long as the DBC is missing messages that arrive. */}
+        <DbcMismatchAlert className="ml-auto self-center" />
       </div>
 
       <div className="flex-1 min-h-0 relative">
