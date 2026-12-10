@@ -62,6 +62,12 @@ describe("dueRange", () => {
     expect(dueRange(times, 0, 1250, 1000)).toEqual({ start: 3, end: 4 });
     expect(dueRange(times, 0, 9000, 1000)).toEqual({ start: 5, end: 5 });
   });
+
+  it("sends a backlog a slice at a time, without skipping any of it", () => {
+    expect(dueRange(times, 0, 400, 90_000, 2)).toEqual({ start: 0, end: 2 });
+    expect(dueRange(times, 2, 400, 90_000, 2)).toEqual({ start: 2, end: 4 });
+    expect(dueRange(times, 4, 400, 90_000, 2)).toEqual({ start: 4, end: 4 });
+  });
 });
 
 describe("helpers", () => {

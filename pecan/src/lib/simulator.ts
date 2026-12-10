@@ -28,8 +28,16 @@ export interface SimulationState {
 export const SIMULATION_SPEEDS = [0.5, 1, 2, 4] as const;
 
 const TICK_MS = 50;
-/** After the tab sleeps, skip ahead instead of flooding every page with the backlog. */
-const MAX_LAG_MS = 1000;
+/**
+ * A hidden tab's timers run once a second, and after five minutes as little as once a
+ * minute. A late tick sends the frames it owes, which used to be skipped and drew straight
+ * lines over the gap. Past this much, as after the laptop slept, it skips ahead instead.
+ */
+const MAX_LAG_MS = 90_000;
+/** While the page is on screen a backlog goes out in slices, so it doesn't stall. */
+const MAX_FRAMES_PER_TICK_VISIBLE = 5_000;
+/** Hidden, a tick may be a minute apart; this is about a minute of the 2025 log at 1x. */
+const MAX_FRAMES_PER_TICK_HIDDEN = 120_000;
 const ACTIVE_KEY = "pecan:simulation:active";
 const SPEED_KEY = "pecan:simulation:speed";
 const DB_NAME = "pecan-simulation";
@@ -50,17 +58,18 @@ function firstIndexAfter(times: ArrayLike<number>, t: number, from = 0): number 
 
 /**
  * Which frames are due by `logNow`, continuing from `index`. Frames more than `maxLagMs`
- * behind are skipped.
+ * behind are skipped. At most `maxFrames` go at once; the rest stay due for the next tick.
  */
 export function dueRange(
   times: ArrayLike<number>,
   index: number,
   logNow: number,
-  maxLagMs: number
+  maxLagMs: number,
+  maxFrames = Infinity
 ): { start: number; end: number } {
-  const end = Math.max(index, firstIndexAfter(times, logNow, index));
-  const start = Math.min(end, Math.max(index, firstIndexAfter(times, logNow - maxLagMs - 1e-9, index)));
-  return { start, end };
+  const due = Math.max(index, firstIndexAfter(times, logNow, index));
+  const start = Math.min(due, Math.max(index, firstIndexAfter(times, logNow - maxLagMs - 1e-9, index)));
+  return { start, end: Math.min(due, start + maxFrames) };
 }
 
 /** "m:ss" for a playback position. */
@@ -138,7 +147,8 @@ function tick() {
     anchorWall = performance.now();
   }
   const now = logNow();
-  const { start, end } = dueRange(times, index, now, MAX_LAG_MS * state.speed);
+  const maxFrames = document.visibilityState === "hidden" ? MAX_FRAMES_PER_TICK_HIDDEN : MAX_FRAMES_PER_TICK_VISIBLE;
+  const { start, end } = dueRange(times, index, now, MAX_LAG_MS * state.speed, maxFrames);
   index = end;
   if (end <= start) return;
 
