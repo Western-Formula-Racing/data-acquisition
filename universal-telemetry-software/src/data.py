@@ -19,6 +19,8 @@ from src.config import (
 )
 from src import redis_utils, utils
 from src.heartbeat import pump_pubsub_with_heartbeat, run_heartbeat_writer
+from src.pi_stats import (PI_STATS_ID, PI_STATS_INTERVAL_S, PI_STATS_LOG_EVERY, PiStatsLog,
+                          is_pseudo_frame, pack_pi_stats, read_cpu_temp_c, unpack_pi_stats)
 from src.version import get_git_hash
 
 BATCH_SIZE = 20
@@ -91,6 +93,20 @@ class TelemetryNode:
         self._udp_listener_bound = False
         self._own_git_hash: str = get_git_hash()
         self._car_git_hash: str | None = None         # None until first successful version check
+        self._car_pi: dict | None = None              # Latest car Pi readings, with "received_at"
+
+    def _handle_pseudo_frame(self, can_id: int, data: bytes) -> None:
+        """Readings the car sends in its stream that aren't CAN frames."""
+        if can_id == PI_STATS_ID:
+            readings = unpack_pi_stats(data)
+            if readings is not None:
+                self._car_pi = {**readings, "received_at": time.time()}
+
+    def _car_pi_snapshot(self, max_age_s: float = 10.0) -> dict | None:
+        """The car Pi's readings for system_stats, or None once they are stale."""
+        if self._car_pi is None or time.time() - self._car_pi["received_at"] > max_age_s:
+            return None
+        return {k: v for k, v in self._car_pi.items() if k != "received_at"}
 
     def publish(self, channel, data):
         redis_utils.safe_publish(self.redis_client, channel, data, logger)
@@ -437,8 +453,9 @@ class TelemetryNode:
                         "time": int(m.timestamp * 1000),
                         "canId": m.can_id,
                         "data": list(m.data)
-                    } for m in batch]
-                    self.publish(REDIS_CAN_CHANNEL, json.dumps(msgs_to_publish))
+                    } for m in batch if not is_pseudo_frame(m.can_id)]
+                    if msgs_to_publish:
+                        self.publish(REDIS_CAN_CHANNEL, json.dumps(msgs_to_publish))
 
                     # Store in ring buffer (1 min)
                     self.buffer.append((self.seq_num, batch, time.time()))
@@ -464,6 +481,22 @@ class TelemetryNode:
                     logger.debug(f"Failed to inject heartbeat: {e}")
 
                 await asyncio.sleep(1.0)
+
+        # Car Pi temperature: in the stream to the base every second, and in a local CSV,
+        # since the CAN recorder only records the bus.
+        async def pi_stats_sender():
+            log = PiStatsLog()
+            count = 0
+            while True:
+                try:
+                    temp = read_cpu_temp_c()
+                    await queue.put(CANMessage(self._corrected_time(), PI_STATS_ID, pack_pi_stats(temp)))
+                    if count % PI_STATS_LOG_EVERY == 0:
+                        log.write(temp)
+                    count += 1
+                except Exception as e:
+                    logger.debug(f"Car Pi stats failed: {e}")
+                await asyncio.sleep(PI_STATS_INTERVAL_S)
 
         # TCP Resend Server
         async def handle_resend(reader, writer):
@@ -559,6 +592,7 @@ class TelemetryNode:
             throughput_listener_task(),
             utils.heartbeat_coro(self.telemetry_event),
             inject_heartbeat(),
+            pi_stats_sender(),
         ]
         if ENABLE_UPLINK:
             tasks.append(uplink_receiver())
@@ -688,6 +722,11 @@ class TelemetryNode:
                 for _ in range(count):
                     if offset + 20 > len(data): break
                     msg = CANMessage.unpack(data[offset:offset+20])
+                    if is_pseudo_frame(msg.can_id):
+                        # Not CAN: kept out of the CAN feed and the raw CSV.
+                        self._handle_pseudo_frame(msg.can_id, bytes(msg.data))
+                        offset += 20
+                        continue
                     if msg.can_id == ECU_TIMESTAMP_ID:
                         self._handle_ecu_timestamp(bytes(msg.data))
                         
@@ -781,6 +820,8 @@ class TelemetryNode:
                             if seq in missing_seqs:
                                 msgs = []
                                 for m in item['msgs']:
+                                    if is_pseudo_frame(m['id']):
+                                        continue  # stale by now, and not CAN
                                     msg_time = m['t']
                                     base_pi_time = time.time()
                                     
@@ -806,7 +847,8 @@ class TelemetryNode:
                                         "can_id": m['id'],
                                         "data": bytes.fromhex(m['d'])
                                     })
-                                self.publish(REDIS_CAN_CHANNEL, json.dumps(msgs))
+                                if msgs:
+                                    self.publish(REDIS_CAN_CHANNEL, json.dumps(msgs))
                                 missing_seqs.remove(seq)
                                 recovered_sec = missing_seq_seconds.pop(seq, int(time.time()))
                                 # Update status map for visualization
@@ -852,6 +894,7 @@ class TelemetryNode:
                     "own_git_hash": self._own_git_hash,
                     "car_git_hash": self._car_git_hash,
                     "remote_ip": os.getenv("REMOTE_IP", "unknown"),
+                    "car_pi": self._car_pi_snapshot(),
                 }
                 health_snapshot = self._build_health_snapshot(payload, redis_ok, timescale_status)
                 self._write_health_snapshot(health_snapshot)

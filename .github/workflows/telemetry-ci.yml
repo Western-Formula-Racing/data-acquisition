@@ -185,6 +185,7 @@ jobs:
           tests/test_setup_scripts.py \
           tests/test_deploy_contracts.py \
           tests/test_can_recorder.py \
+          tests/test_pi_stats.py \
           -v
 
   # ── Integration tests: full docker-compose stack ─────────────────────────

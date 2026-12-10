@@ -39,7 +39,11 @@ The unit assumes user `base` and `/home/base/data-acquisition`. `setup.sh` fills
 
 ## CAN recording
 
-The telemetry service above does not record anything. Install the on-board CAN recorder as well, following [CAN_RECORDER.md](CAN_RECORDER.md).
+The telemetry service above records no CAN frames. Install the on-board CAN recorder as well, following [CAN_RECORDER.md](CAN_RECORDER.md).
+
+## Car Pi temperature
+
+The telemetry service reads the Pi's CPU temperature every second and sends it to the base, which shows it in PECAN's System Link. It never goes on the CAN bus. Every 5 s it also adds a row to `~/car-pi-stats/run-NNNNNN.csv`, one file per service start, with `pi_time_ms,uptime_s,cpu_temp_c`. Set `PI_STATS_DIR` in the service to keep them elsewhere. The Pi's clock can be wrong at boot, so `uptime_s`, counted from boot, is the reliable time within a file.
 
 ---
 
