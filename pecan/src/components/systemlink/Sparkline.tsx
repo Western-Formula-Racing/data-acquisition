@@ -41,14 +41,17 @@ export default function Sparkline({
       ? []
       : series.map((s) => {
           const startMs = endMs - windowMs;
+          const bucketMs = windowMs / BUCKETS;
           const samples: Array<{ timestamp: number; value: number }> = [];
-          for (const sample of dataStore.getHistoryAt(s.signal.msgID, windowMs, endMs)) {
+          // One slice further back, so the line runs off the left edge instead of
+          // starting short of it with a slice that's only partly in the window.
+          for (const sample of dataStore.getHistoryAt(s.signal.msgID, windowMs + 2 * bucketMs, endMs)) {
             const raw = sample.data[s.signal.signalName]?.sensorReading;
             if (typeof raw !== "number") continue;
             const value = s.transform ? s.transform(raw) : raw;
             if (value !== null && Number.isFinite(value)) samples.push({ timestamp: sample.timestamp, value });
           }
-          const bucketed = bucketSamples(samples, startMs, endMs, BUCKETS);
+          const bucketed = bucketSamples(samples, bucketMs);
           const yRange = sparkRange(
             bucketed.map((b) => b.value),
             s.range,
