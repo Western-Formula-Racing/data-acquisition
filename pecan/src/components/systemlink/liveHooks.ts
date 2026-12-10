@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { sameSignal, toFraction, type SignalRef } from "../../lib/systemLinkConfig";
 import { useLatestMessage } from "../../lib/useDataStore";
 import { getValueDefs, type DbcSignalRef } from "../../utils/canProcessor";
+import { dataStore } from "../../lib/DataStore";
+import { getAccumulatorLayout } from "../accumulator/AccumulatorTypes";
 
 /** Nothing new for this long counts as stale. */
 export const STALE_AFTER_MS = 2000;
@@ -106,3 +108,73 @@ export const CAR_PI_TEMP_SIGNAL: SignalRef = { msgID: "__car_pi__", signalName: 
 /** The Pi 4 starts slowing itself down at 80 °C. */
 export const CAR_PI_HOT_C = 80;
 export const CAR_PI_WARM_C = 70;
+
+/** Thermistor messages come round every second or two, so give them longer than other signals. */
+const TEMPS_STALE_AFTER_MS = 10_000;
+
+export interface TempSummary {
+  min: number | null;
+  max: number | null;
+  avg: number | null;
+  /** How many thermistors went into the average. */
+  count: number;
+}
+
+/**
+ * Min, max and average of the latest thermistor readings. Thermistor messages come round
+ * slowly, so readings within `staleMs` of the newest one count as current.
+ */
+export function summarizeTemps(readings: ReadonlyArray<{ value: number; timestamp: number }>, staleMs = 30_000): TempSummary {
+  const valid = readings.filter((r) => Number.isFinite(r.value));
+  if (valid.length === 0) return { min: null, max: null, avg: null, count: 0 };
+  const newest = Math.max(...valid.map((r) => r.timestamp));
+  const current = valid.filter((r) => newest - r.timestamp <= staleMs).map((r) => r.value);
+  return {
+    min: Math.min(...current),
+    max: Math.max(...current),
+    avg: current.reduce((a, b) => a + b, 0) / current.length,
+    count: current.length,
+  };
+}
+
+/**
+ * The accumulator's temperatures, from the thermistors the DBC names. Min and max come
+ * from the BMS's own MinTemp/MaxTemp where it sends them, since that's what it acts on.
+ */
+export function useAccumulatorTemps(): TempSummary & { maxSignal: SignalRef | null; fresh: boolean } {
+  const now = useNow(1000);
+  const layout = getAccumulatorLayout();
+  const readings: Array<{ value: number; timestamp: number }> = [];
+  for (const module of layout.modules) {
+    for (const therm of module.thermistors) {
+      if (!therm) continue;
+      const sample = dataStore.getLatest(therm.msgId);
+      const value = sample?.data?.[therm.signalName]?.sensorReading;
+      if (sample && typeof value === "number") readings.push({ value, timestamp: sample.timestamp });
+    }
+  }
+  const summary = summarizeTemps(readings);
+  const packReading = (loc: { msgId: string; signalName: string } | null) => {
+    if (!loc) return null;
+    const sample = dataStore.getLatest(loc.msgId);
+    const value = sample?.data?.[loc.signalName]?.sensorReading;
+    return sample && typeof value === "number" ? { value, receivedAt: sample.timestamp } : null;
+  };
+  const packMax = packReading(layout.packMaxTemp);
+  const packMin = packReading(layout.packMinTemp);
+  const newest = Math.max(
+    ...readings.map((r) => r.timestamp),
+    packMax?.receivedAt ?? -Infinity,
+    packMin?.receivedAt ?? -Infinity,
+  );
+  // Samples carry the car's clock, so freshness is when this page saw something new.
+  const receivedAt = useReceivedAt(Number.isFinite(newest) ? newest : undefined);
+  const fresh = receivedAt !== null && now - receivedAt <= TEMPS_STALE_AFTER_MS;
+  return {
+    ...summary,
+    max: packMax?.value ?? summary.max,
+    min: packMin?.value ?? summary.min,
+    maxSignal: packMax && layout.packMaxTemp ? { msgID: layout.packMaxTemp.msgId, signalName: layout.packMaxTemp.signalName } : null,
+    fresh,
+  };
+}

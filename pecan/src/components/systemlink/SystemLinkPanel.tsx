@@ -8,12 +8,14 @@ import {
   CAR_PI_WARM_C,
   formatReading,
   HV_ON_V,
+  useAccumulatorTemps,
   usePedal,
   useSignalReading,
   useVcuStateName,
   type SignalReading,
 } from "./liveHooks";
 import Sparkline, { type SparkSeries } from "./Sparkline";
+import { ALERT_THRESHOLDS } from "../accumulator/AccumulatorTypes";
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -80,6 +82,47 @@ function PackVoltage({ voltage, vcuState }: { voltage: SignalReading; vcuState: 
         </span>
       )}
       {vcuState && <div className="mt-1 text-xs text-sidebarfg">VCU {vcuState}</div>}
+    </div>
+  );
+}
+
+function accumulatorTempClass(celsius: number | null): string {
+  if (celsius === null) return "text-white";
+  if (celsius >= ALERT_THRESHOLDS.overTemp.critical) return "text-red-400";
+  if (celsius >= ALERT_THRESHOLDS.overTemp.warning) return "text-amber-300";
+  return "text-white";
+}
+
+/** Min, average and max across the accumulator's thermistors, with max's trend when the BMS sends it. */
+function AccumulatorTemps() {
+  const temps = useAccumulatorTemps();
+  const show = (v: number | null) => (v === null ? "—" : v.toFixed(1));
+  const cell = (label: string, value: number | null, className = "text-white") => (
+    <div className="flex flex-col items-center">
+      <span className="text-[10px] uppercase tracking-wider text-sidebarfg">{label}</span>
+      <span className={`font-footer text-lg leading-tight tabular-nums ${className}`}>
+        {show(value)}
+        <span className="ml-0.5 text-[10px] text-sidebarfg">°C</span>
+      </span>
+    </div>
+  );
+  return (
+    <div
+      className={temps.fresh ? "" : "opacity-40"}
+      title={
+        temps.count > 0
+          ? `Across ${temps.count} thermistors. Warning at ${ALERT_THRESHOLDS.overTemp.warning} °C, critical at ${ALERT_THRESHOLDS.overTemp.critical} °C.`
+          : "No thermistor readings yet."
+      }
+    >
+      <div className="grid grid-cols-3">
+        {cell("Min", temps.min)}
+        {cell("Avg", temps.avg)}
+        {cell("Max", temps.max, accumulatorTempClass(temps.max))}
+      </div>
+      {temps.maxSignal && (
+        <Sparkline series={[{ signal: temps.maxSignal, color: "#f87171", minSpan: 10 }]} className="h-5 w-full mt-1 text-sidebarfg" />
+      )}
     </div>
   );
 }
@@ -160,6 +203,10 @@ export default function SystemLinkPanel({
       <Section title="Pack voltage">
         <PackVoltage voltage={voltage} vcuState={vcuState} />
         <Sparkline series={[{ signal: config.voltage, color: "#fbbf24", minSpan: 20 }]} className="h-6 w-full text-sidebarfg" />
+      </Section>
+
+      <Section title="Accumulator temperature">
+        <AccumulatorTemps />
       </Section>
 
       <Section title="Driving">
