@@ -1,4 +1,4 @@
-import { MicOff } from "lucide-react";
+import { MicOff, X } from "lucide-react";
 import { toKmh, type SystemLinkConfig } from "../../lib/systemLinkConfig";
 import type { DbcSignalRef } from "../../utils/canProcessor";
 import { formatRtt, TONE_DOT, type LinkState } from "./useLinkState";
@@ -122,7 +122,8 @@ export default function SystemLinkPanel({
   link,
   config,
   signals,
-}: Readonly<{ link: LinkState; config: SystemLinkConfig; signals: DbcSignalRef[] }>) {
+  onClose,
+}: Readonly<{ link: LinkState; config: SystemLinkConfig; signals: DbcSignalRef[]; onClose: () => void }>) {
   const voltage = useSignalReading(config.voltage);
   const vcuState = useVcuStateName(signals);
   const speed = useSignalReading(config.speed);
@@ -133,7 +134,19 @@ export default function SystemLinkPanel({
   const percent = (fraction: number | null) => (fraction === null ? "—" : String(Math.round(fraction * 100)));
 
   return (
-    <aside className="shrink-0 max-h-[45%] md:max-h-none md:w-72 overflow-y-auto bg-sidebar p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 content-start gap-x-6 gap-y-5 md:gap-y-6 border-t-[1px] md:border-t-0 md:border-l-[1px] border-sidebarfg/15">
+    <aside className="relative shrink-0 max-h-[45%] md:max-h-none md:w-72 overflow-y-auto bg-sidebar p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 content-start gap-x-6 gap-y-5 md:gap-y-6 border-t-[1px] md:border-t-0 md:border-l-[1px] border-sidebarfg/15">
+      {/* Top right, in the spot the button that opened the panel was. */}
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Hide side panel"
+        title="Hide side panel"
+        className="absolute top-2 right-4 p-1.5 text-sidebarfg hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+        style={{ borderRadius: 6 }}
+      >
+        <X className="w-4 h-4" />
+      </button>
+
       <Section title="Link">
         <div className="flex items-center gap-2">
           <span className={`w-2.5 h-2.5 rounded-full ${TONE_DOT[link.tone]}`} />

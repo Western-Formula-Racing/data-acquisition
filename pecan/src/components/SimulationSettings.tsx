@@ -159,7 +159,8 @@ export function SimulationBadge() {
     >
       <span className="truncate">
         Simulated
-        <span className="hidden sm:inline font-normal">
+        {/* Narrower than this, it would sit on the buttons at the top right of System Link's video. */}
+        <span className="hidden lg:inline font-normal">
           {" · "}
           {sim.status === "loading" ? `Reading ${sim.fileName}…` : `${sim.fileName} · ${formatClock(sim.positionMs)}`}
         </span>

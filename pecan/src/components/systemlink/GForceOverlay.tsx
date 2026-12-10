@@ -62,7 +62,7 @@ export default function GForceOverlay({ config, inDbc }: Readonly<{ config: Syst
     >
       <svg
         viewBox="-106 -106 212 212"
-        className="w-20 h-20 sm:w-28 sm:h-28 xl:w-32 xl:h-32 drop-shadow-[0_1px_1px_rgba(0,0,0,0.6)]"
+        className="w-20 h-20 sm:w-28 sm:h-28 lg:w-36 lg:h-36 xl:w-40 xl:h-40 drop-shadow-[0_1px_1px_rgba(0,0,0,0.6)]"
         role="img"
         aria-label={combinedG === null ? "G-force, no reading" : `G-force ${combinedG.toFixed(2)} g`}
       >
@@ -88,9 +88,9 @@ export default function GForceOverlay({ config, inDbc }: Readonly<{ config: Syst
           <circle cx={dot.x} cy={dot.y} r={10} fill={fresh ? "#34d399" : "#f59e0b"} fillOpacity={fresh ? 1 : 0.6} stroke="black" strokeOpacity={0.5} strokeWidth={2} />
         )}
       </svg>
-      <span className={`font-footer text-xs sm:text-sm leading-none ${fresh ? "text-white/90" : "text-white/45"}`}>
+      <span className={`font-footer text-xs sm:text-sm lg:text-base leading-none ${fresh ? "text-white/90" : "text-white/45"}`}>
         {combinedG === null ? "—" : combinedG.toFixed(2)}
-        <span className="ml-0.5 text-[10px] text-white/60">g</span>
+        <span className="ml-0.5 text-[10px] lg:text-xs text-white/60">g</span>
       </span>
     </div>
   );

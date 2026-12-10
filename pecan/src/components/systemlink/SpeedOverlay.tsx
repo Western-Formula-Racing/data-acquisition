@@ -37,7 +37,7 @@ function SpeedGauge({ kmh, maxKmh, fresh }: { kmh: number | null; maxKmh: number
   for (let v = 0; v <= maxKmh; v += step) ticks.push(v);
 
   return (
-    <svg viewBox="-56 -56 112 88" className="w-24 sm:w-32 xl:w-36 drop-shadow-[0_1px_1px_rgba(0,0,0,0.6)]" role="img" aria-label={kmh === null ? "Speed, no reading" : `Speed ${Math.round(kmh)} km/h`}>
+    <svg viewBox="-56 -56 112 88" className="w-24 sm:w-32 lg:w-40 xl:w-48 drop-shadow-[0_1px_1px_rgba(0,0,0,0.6)]" role="img" aria-label={kmh === null ? "Speed, no reading" : `Speed ${Math.round(kmh)} km/h`}>
       <path d={arcPath(START_DEG, START_DEG + SWEEP_DEG, ARC_R)} stroke="white" strokeOpacity={0.18} strokeWidth={7} strokeLinecap="round" fill="none" />
       {fraction > 0.004 && (
         <path
@@ -77,10 +77,10 @@ function SpeedGauge({ kmh, maxKmh, fresh }: { kmh: number | null; maxKmh: number
 function SpeedNumber({ kmh, fresh }: { kmh: number | null; fresh: boolean }) {
   return (
     <div className="flex flex-col items-center justify-center min-w-[3.5rem] px-1">
-      <span className={`font-footer text-3xl sm:text-4xl leading-none ${fresh ? "text-white/95" : "text-white/40"}`}>
+      <span className={`font-footer text-3xl sm:text-4xl lg:text-5xl leading-none ${fresh ? "text-white/95" : "text-white/40"}`}>
         {kmh === null ? "—" : Math.round(kmh)}
       </span>
-      <span className="font-footer text-[10px] text-white/60 mt-1">km/h</span>
+      <span className="font-footer text-[10px] lg:text-xs text-white/60 mt-1">km/h</span>
     </div>
   );
 }
@@ -100,13 +100,13 @@ function PedalBar({
 }) {
   return (
     <div className="flex flex-col items-center gap-1" title={title}>
-      <div className="relative flex-1 w-1.5 sm:w-2 rounded-full bg-white/15 overflow-hidden">
+      <div className="relative flex-1 w-1.5 sm:w-2 lg:w-2.5 rounded-full bg-white/15 overflow-hidden">
         <div
           className="absolute inset-x-0 bottom-0 rounded-full"
           style={{ height: `${(fraction ?? 0) * 100}%`, backgroundColor: color, opacity: fresh ? 1 : 0.4 }}
         />
       </div>
-      <span className="font-footer text-[9px] leading-none text-white/55">{label}</span>
+      <span className="font-footer text-[9px] lg:text-[11px] leading-none text-white/55">{label}</span>
     </div>
   );
 }
@@ -140,7 +140,7 @@ export default function SpeedOverlay({
         <div title="Last 10 s: speed in white, throttle in green, brake in red">
           <Sparkline
             windowMs={10_000}
-            className="h-6 w-full text-white"
+            className="h-6 lg:h-8 w-full text-white"
             series={[
               { signal: config.brake, color: BRAKE_COLOR, range: [0, 1], transform: brake.toPedalFraction },
               { signal: config.throttle, color: THROTTLE_COLOR, range: [0, 1], transform: throttle.toPedalFraction },

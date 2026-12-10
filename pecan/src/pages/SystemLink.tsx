@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useOutletContext } from "react-router";
-import { Maximize2, Minimize2, PanelRightClose, PanelRightOpen, Settings2 } from "lucide-react";
+import { Maximize2, Minimize2, PanelRightOpen, Settings2 } from "lucide-react";
 import CarVideoFeed from "../components/CarVideoFeed";
 import type { SettingsTab } from "../components/SettingsModal";
 import GForceOverlay from "../components/systemlink/GForceOverlay";
@@ -150,12 +150,6 @@ export default function SystemLink() {
                   : `Pack ${voltage.value === null ? "—" : formatReading(voltage.value)} V`}
               </span>
             )}
-            <StripButton
-              label={showPanel ? "Hide side panel" : "Show side panel"}
-              onClick={() => setSystemLinkConfig({ ...config, layout: showPanel ? "overlay" : "panel" })}
-            >
-              {showPanel ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
-            </StripButton>
             {fullscreen && (
               <StripButton label={fullscreen.isFullscreen ? "Exit full screen" : "Full screen"} onClick={fullscreen.toggle}>
                 {fullscreen.isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
@@ -164,6 +158,12 @@ export default function SystemLink() {
             {outlet?.openSettings && (
               <StripButton label="System Link settings" onClick={openSettings}>
                 <Settings2 className="w-4 h-4" />
+              </StripButton>
+            )}
+            {/* Farthest right, where the panel's own close button sits once it's open. */}
+            {!showPanel && (
+              <StripButton label="Show side panel" onClick={() => setSystemLinkConfig({ ...config, layout: "panel" })}>
+                <PanelRightOpen className="w-4 h-4" />
               </StripButton>
             )}
           </div>
@@ -184,7 +184,14 @@ export default function SystemLink() {
         </div>
       </div>
 
-      {showPanel && <SystemLinkPanel link={link} config={config} signals={signals} />}
+      {showPanel && (
+        <SystemLinkPanel
+          link={link}
+          config={config}
+          signals={signals}
+          onClose={() => setSystemLinkConfig({ ...config, layout: "overlay" })}
+        />
+      )}
     </div>
   );
 }
