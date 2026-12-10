@@ -84,4 +84,27 @@ describe('TelemetryHandler', () => {
       data: expect.objectContaining({ linked: expect.objectContaining({ sensorReading: 0 }) }),
     }));
   });
+
+  it('adds a Car Pi row from the car Pi readings in system_stats', async () => {
+    const { DIAG_MSG_IDS, telemetryHandler } = await import('./TelemetryHandler');
+    telemetryHandler.initialize();
+
+    emit('system_stats', { type: 'system_stats', received: 3, missing: 0, recovered: 0, car_pi: { cpu_temp_c: 61.5 } });
+
+    expect(ingestMessage).toHaveBeenCalledWith(expect.objectContaining({
+      msgID: DIAG_MSG_IDS.CAR_PI,
+      messageName: 'Car Pi',
+      data: { cpu_temp: { sensorReading: 61.5, unit: '°C' } },
+    }));
+  });
+
+  it('adds no Car Pi row when the reading is stale or missing', async () => {
+    const { DIAG_MSG_IDS, telemetryHandler } = await import('./TelemetryHandler');
+    telemetryHandler.initialize();
+
+    emit('system_stats', { type: 'system_stats', received: 3, missing: 0, recovered: 0, car_pi: null });
+    emit('system_stats', { type: 'system_stats', received: 3, missing: 0, recovered: 0, car_pi: { cpu_temp_c: null } });
+
+    expect(ingestMessage).not.toHaveBeenCalledWith(expect.objectContaining({ msgID: DIAG_MSG_IDS.CAR_PI }));
+  });
 });

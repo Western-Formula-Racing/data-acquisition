@@ -1,6 +1,19 @@
 import { MicOff } from "lucide-react";
+import { toKmh, type SystemLinkConfig } from "../../lib/systemLinkConfig";
+import type { DbcSignalRef } from "../../utils/canProcessor";
 import { formatRtt, TONE_DOT, type LinkState } from "./useLinkState";
-import { formatReading, type SignalReading } from "./liveHooks";
+import {
+  CAR_PI_HOT_C,
+  CAR_PI_TEMP_SIGNAL,
+  CAR_PI_WARM_C,
+  formatReading,
+  HV_ON_V,
+  usePedal,
+  useSignalReading,
+  useVcuStateName,
+  type SignalReading,
+} from "./liveHooks";
+import Sparkline, { type SparkSeries } from "./Sparkline";
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -18,6 +31,64 @@ function Stat({ label, value }: { label: string; value: string }) {
       <span className="font-footer text-white">{value}</span>
     </div>
   );
+}
+
+/** A reading with the last 20 s beside it. */
+function SparkRow({
+  label,
+  value,
+  unit,
+  fresh,
+  series,
+  title,
+}: {
+  label: string;
+  value: string;
+  unit?: string;
+  fresh: boolean;
+  series: SparkSeries;
+  title?: string;
+}) {
+  return (
+    <div className="grid grid-cols-[4rem_4.25rem_1fr] items-center gap-2 text-sm" title={title}>
+      <span className="text-sidebarfg truncate">{label}</span>
+      <span className={`font-footer text-white text-right tabular-nums whitespace-nowrap ${fresh ? "" : "opacity-40"}`}>
+        {value}
+        {unit && <span className="ml-0.5 text-[10px] text-sidebarfg">{unit}</span>}
+      </span>
+      <Sparkline series={[series]} className="h-5 w-full text-sidebarfg" />
+    </div>
+  );
+}
+
+/**
+ * The pack voltage, or "HV off" while the bus is below high voltage, with the VCU's state
+ * underneath when the DBC names it.
+ */
+function PackVoltage({ voltage, vcuState }: { voltage: SignalReading; vcuState: string | null }) {
+  const hvOff = voltage.value !== null && voltage.value < HV_ON_V;
+  return (
+    <div className={voltage.fresh ? "" : "opacity-40"}>
+      {hvOff ? (
+        <span className="font-footer text-2xl leading-none text-sidebarfg" title={`${formatReading(voltage.value!)} V, below ${HV_ON_V} V`}>
+          HV off
+        </span>
+      ) : (
+        <span className="font-footer text-3xl leading-none text-white">
+          {voltage.value === null ? "—" : formatReading(voltage.value)}
+          <span className="ml-1 text-sm text-sidebarfg">V</span>
+        </span>
+      )}
+      {vcuState && <div className="mt-1 text-xs text-sidebarfg">VCU {vcuState}</div>}
+    </div>
+  );
+}
+
+function piTempClass(celsius: number | null): string {
+  if (celsius === null) return "text-white";
+  if (celsius >= CAR_PI_HOT_C) return "text-red-400";
+  if (celsius >= CAR_PI_WARM_C) return "text-amber-300";
+  return "text-white";
 }
 
 /**
@@ -47,9 +118,22 @@ function PushToTalk() {
  * The less glanceable things, off the video. Below it on a phone held upright, where the
  * 16:9 picture leaves room, and beside it otherwise.
  */
-export default function SystemLinkPanel({ link, voltage }: Readonly<{ link: LinkState; voltage: SignalReading }>) {
+export default function SystemLinkPanel({
+  link,
+  config,
+  signals,
+}: Readonly<{ link: LinkState; config: SystemLinkConfig; signals: DbcSignalRef[] }>) {
+  const voltage = useSignalReading(config.voltage);
+  const vcuState = useVcuStateName(signals);
+  const speed = useSignalReading(config.speed);
+  const throttle = usePedal(config.throttle, config.throttleFullScale, signals);
+  const brake = usePedal(config.brake, config.brakeFullScale, signals);
+  const piTemp = useSignalReading(CAR_PI_TEMP_SIGNAL);
+  const kmh = speed.value === null ? null : toKmh(speed.value, config);
+  const percent = (fraction: number | null) => (fraction === null ? "—" : String(Math.round(fraction * 100)));
+
   return (
-    <aside className="shrink-0 max-h-[45%] md:max-h-none md:w-64 overflow-y-auto bg-sidebar p-4 grid grid-cols-2 md:grid-cols-1 content-start gap-x-6 gap-y-5 md:gap-y-6 border-t-[1px] md:border-t-0 md:border-l-[1px] border-sidebarfg/15">
+    <aside className="shrink-0 max-h-[45%] md:max-h-none md:w-72 overflow-y-auto bg-sidebar p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 content-start gap-x-6 gap-y-5 md:gap-y-6 border-t-[1px] md:border-t-0 md:border-l-[1px] border-sidebarfg/15">
       <Section title="Link">
         <div className="flex items-center gap-2">
           <span className={`w-2.5 h-2.5 rounded-full ${TONE_DOT[link.tone]}`} />
@@ -61,10 +145,64 @@ export default function SystemLinkPanel({ link, voltage }: Readonly<{ link: Link
       </Section>
 
       <Section title="Pack voltage">
-        <span className={`font-footer text-3xl leading-none text-white ${voltage.fresh ? "" : "opacity-40"}`}>
-          {voltage.value === null ? "—" : formatReading(voltage.value)}
-          <span className="ml-1 text-sm text-sidebarfg">V</span>
-        </span>
+        <PackVoltage voltage={voltage} vcuState={vcuState} />
+        <Sparkline series={[{ signal: config.voltage, color: "#fbbf24", minSpan: 20 }]} className="h-6 w-full text-sidebarfg" />
+      </Section>
+
+      <Section title="Driving">
+        <SparkRow
+          label="Speed"
+          value={kmh === null ? "—" : String(Math.round(kmh))}
+          unit="km/h"
+          fresh={speed.fresh}
+          series={{ signal: config.speed, color: "#e2e8f0", range: [0, config.speedMaxKmh], transform: (v) => toKmh(v, config) }}
+        />
+        {config.speedUnit === "rpm" && (
+          <SparkRow
+            label="Motor"
+            value={speed.value === null ? "—" : String(Math.round(Math.abs(speed.value)))}
+            unit="rpm"
+            fresh={speed.fresh}
+            series={{ signal: config.speed, color: "#a5b4fc", minSpan: 500, transform: (v) => Math.abs(v) }}
+            title={config.speed.signalName}
+          />
+        )}
+        <SparkRow
+          label="Throttle"
+          value={percent(throttle.fraction)}
+          unit="%"
+          fresh={throttle.fresh}
+          series={{ signal: config.throttle, color: "#34d399", range: [0, 1], transform: throttle.toPedalFraction }}
+          title={throttle.title}
+        />
+        <SparkRow
+          label="Brake"
+          value={percent(brake.fraction)}
+          unit="%"
+          fresh={brake.fresh}
+          series={{ signal: config.brake, color: "#f43f5e", range: [0, 1], transform: brake.toPedalFraction }}
+          title={brake.title}
+        />
+      </Section>
+
+      <Section title="Car Pi">
+        <SparkRow
+          label="CPU"
+          value={piTemp.value === null ? "—" : piTemp.value.toFixed(1)}
+          unit="°C"
+          fresh={piTemp.fresh}
+          series={{ signal: CAR_PI_TEMP_SIGNAL, color: "#fb923c", minSpan: 10 }}
+          title={
+            piTemp.value === null
+              ? "No reading. The car sends this from the telemetry service, so it needs the car updated and linked."
+              : `The car Pi's CPU. It slows itself down at ${CAR_PI_HOT_C} °C.`
+          }
+        />
+        {piTemp.value !== null && piTemp.value >= CAR_PI_WARM_C && (
+          <span className={`text-xs ${piTempClass(piTemp.value)}`}>
+            {piTemp.value >= CAR_PI_HOT_C ? "Hot: the Pi is slowing itself down." : "Warm: it slows down at 80 °C."}
+          </span>
+        )}
       </Section>
 
       <Section title="Push to talk">

@@ -1,6 +1,10 @@
 import type { DbcSignalRef } from "../../utils/canProcessor";
-import { sameSignal, toFraction, toKmh, type SignalRef, type SystemLinkConfig } from "../../lib/systemLinkConfig";
-import { useSignalReading } from "./liveHooks";
+import { sameSignal, toKmh, type SystemLinkConfig } from "../../lib/systemLinkConfig";
+import { usePedal, useSignalReading } from "./liveHooks";
+import Sparkline from "./Sparkline";
+
+const BRAKE_COLOR = "#f43f5e";
+const THROTTLE_COLOR = "#34d399";
 
 // The gauge sweeps 240°, from bottom left over the top to bottom right. SVG angles run
 // clockwise from 3 o'clock.
@@ -107,20 +111,12 @@ function PedalBar({
   );
 }
 
-function usePedal(signal: SignalRef, fullScale: number | null, signals: DbcSignalRef[]) {
-  const reading = useSignalReading(signal);
-  const dbc = signals.find((s) => sameSignal(s, signal));
-  const fraction = reading.value === null ? null : toFraction(reading.value, dbc?.min, dbc?.max, fullScale);
-  const title = !dbc
-    ? `${signal.signalName} isn't in the loaded DBC`
-    : fraction === null
-      ? `${signal.signalName}: no data yet`
-      : `${signal.signalName}: ${Math.round(fraction * 100)}%`;
-  return { fraction, fresh: reading.fresh, title };
-}
-
 /** Speed, with brake and throttle bars either side. Small enough to sit on the video. */
-export default function SpeedOverlay({ config, signals }: Readonly<{ config: SystemLinkConfig; signals: DbcSignalRef[] }>) {
+export default function SpeedOverlay({
+  config,
+  signals,
+  showTrace = false,
+}: Readonly<{ config: SystemLinkConfig; signals: DbcSignalRef[]; showTrace?: boolean }>) {
   const speed = useSignalReading(config.speed);
   const brake = usePedal(config.brake, config.brakeFullScale, signals);
   const throttle = usePedal(config.throttle, config.throttleFullScale, signals);
@@ -128,16 +124,31 @@ export default function SpeedOverlay({ config, signals }: Readonly<{ config: Sys
   const speedInDbc = signals.some((s) => sameSignal(s, config.speed));
 
   return (
-    <div className="flex items-stretch gap-2 rounded-2xl bg-black/55 backdrop-blur-sm px-2 py-1.5 [text-shadow:0_1px_2px_rgba(0,0,0,0.7)]">
-      <PedalBar label="B" color="#f43f5e" {...brake} />
-      <div title={speedInDbc ? config.speed.signalName : `${config.speed.signalName} isn't in the loaded DBC`}>
-        {config.speedDisplay === "gauge" ? (
-          <SpeedGauge kmh={kmh} maxKmh={config.speedMaxKmh} fresh={speed.fresh} />
-        ) : (
-          <SpeedNumber kmh={kmh} fresh={speed.fresh} />
-        )}
+    <div className="flex flex-col gap-1 rounded-2xl bg-black/55 backdrop-blur-sm px-2 py-1.5 [text-shadow:0_1px_2px_rgba(0,0,0,0.7)]">
+      <div className="flex items-stretch gap-2">
+        <PedalBar label="B" color={BRAKE_COLOR} fraction={brake.fraction} fresh={brake.fresh} title={brake.title} />
+        <div title={speedInDbc ? config.speed.signalName : `${config.speed.signalName} isn't in the loaded DBC`}>
+          {config.speedDisplay === "gauge" ? (
+            <SpeedGauge kmh={kmh} maxKmh={config.speedMaxKmh} fresh={speed.fresh} />
+          ) : (
+            <SpeedNumber kmh={kmh} fresh={speed.fresh} />
+          )}
+        </div>
+        <PedalBar label="T" color={THROTTLE_COLOR} fraction={throttle.fraction} fresh={throttle.fresh} title={throttle.title} />
       </div>
-      <PedalBar label="T" color="#34d399" {...throttle} />
+      {showTrace && (
+        <div title="Last 10 s: speed in white, throttle in green, brake in red">
+          <Sparkline
+            windowMs={10_000}
+            className="h-6 w-full text-white"
+            series={[
+              { signal: config.brake, color: BRAKE_COLOR, range: [0, 1], transform: brake.toPedalFraction },
+              { signal: config.throttle, color: THROTTLE_COLOR, range: [0, 1], transform: throttle.toPedalFraction },
+              { signal: config.speed, color: "#ffffff", range: [0, config.speedMaxKmh], transform: (v) => toKmh(v, config) },
+            ]}
+          />
+        </div>
+      )}
     </div>
   );
 }

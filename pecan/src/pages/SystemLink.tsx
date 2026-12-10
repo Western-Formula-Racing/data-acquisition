@@ -6,7 +6,7 @@ import type { SettingsTab } from "../components/SettingsModal";
 import GForceOverlay from "../components/systemlink/GForceOverlay";
 import SpeedOverlay from "../components/systemlink/SpeedOverlay";
 import SystemLinkPanel from "../components/systemlink/SystemLinkPanel";
-import { formatReading, useSignalReading } from "../components/systemlink/liveHooks";
+import { CAR_PI_TEMP_SIGNAL, CAR_PI_WARM_C, formatReading, HV_ON_V, useSignalReading } from "../components/systemlink/liveHooks";
 import { formatRtt, TONE_DOT, useLinkState, type LinkState } from "../components/systemlink/useLinkState";
 import { sameSignal, setSystemLinkConfig, useSystemLinkConfig, type SignalRef } from "../lib/systemLinkConfig";
 import { getActiveDbcSignals } from "../utils/canProcessor";
@@ -113,6 +113,7 @@ export default function SystemLink() {
   const config = useSystemLinkConfig();
   const link = useLinkState();
   const voltage = useSignalReading(config.voltage);
+  const piTemp = useSignalReading(CAR_PI_TEMP_SIGNAL);
   const signals = getActiveDbcSignals();
   const inDbc = (ref: SignalRef) => signals.some((s) => sameSignal(s, ref));
   const outlet = useOutletContext<AppOutletContext | undefined>();
@@ -137,9 +138,16 @@ export default function SystemLink() {
         <div className="absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-3 px-3 pt-2 pb-8 bg-gradient-to-b from-black/60 to-transparent text-xs sm:text-sm text-white/90 [text-shadow:0_1px_2px_rgba(0,0,0,0.8)] pointer-events-none">
           <div className="min-w-0 pt-1.5">{!showPanel && <LinkSummary link={link} />}</div>
           <div className="flex items-center gap-1 shrink-0 pointer-events-auto">
+            {!showPanel && piTemp.value !== null && piTemp.value >= CAR_PI_WARM_C && (
+              <span className="mr-2 whitespace-nowrap text-amber-300" title="The car Pi slows itself down at 80 °C">
+                Car Pi {piTemp.value.toFixed(0)} °C
+              </span>
+            )}
             {!showPanel && (
               <span className={`mr-2 whitespace-nowrap ${voltage.fresh ? "" : "text-white/50"}`} title={config.voltage.signalName}>
-                Pack {voltage.value === null ? "—" : formatReading(voltage.value)} V
+                {voltage.value !== null && voltage.value < HV_ON_V
+                  ? "HV off"
+                  : `Pack ${voltage.value === null ? "—" : formatReading(voltage.value)} V`}
               </span>
             )}
             <StripButton
@@ -170,13 +178,13 @@ export default function SystemLink() {
             <GForceOverlay config={config} inDbc={inDbc(config.lateral) && inDbc(config.longitudinal)} />
           </div>
           <div className="pointer-events-auto">
-            <SpeedOverlay config={config} signals={signals} />
+            <SpeedOverlay config={config} signals={signals} showTrace={!showPanel} />
           </div>
           <div />
         </div>
       </div>
 
-      {showPanel && <SystemLinkPanel link={link} voltage={voltage} />}
+      {showPanel && <SystemLinkPanel link={link} config={config} signals={signals} />}
     </div>
   );
 }

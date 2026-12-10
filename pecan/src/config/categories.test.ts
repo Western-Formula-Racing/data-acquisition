@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_CATEGORY,
   DEFAULT_CATEGORY_CONFIG,
-  LINK_CATEGORY,
+  SYSTEM_CATEGORY,
   determineCategory,
   getAllCategoryNames,
   getCategoryColor,
@@ -95,18 +95,19 @@ describe("categories config", () => {
     expect(determineCategory("0x7D2")).toBe("VCU");
   });
 
-  it("puts PECAN's link rows in LINK", () => {
+  it("puts PECAN's own rows in SYSTEM", () => {
     updateCategories(DEFAULT_CATEGORY_CONFIG);
-    expect(determineCategory("__car_link__")).toBe(LINK_CATEGORY.name);
-    expect(determineCategory("__link_throughput__")).toBe(LINK_CATEGORY.name);
-    expect(getCategoryColor(LINK_CATEGORY.name)).toBe(LINK_CATEGORY.color);
+    expect(determineCategory("__car_link__")).toBe(SYSTEM_CATEGORY.name);
+    expect(determineCategory("__link_throughput__")).toBe(SYSTEM_CATEGORY.name);
+    expect(determineCategory("__car_pi__")).toBe(SYSTEM_CATEGORY.name);
+    expect(getCategoryColor(SYSTEM_CATEGORY.name)).toBe(SYSTEM_CATEGORY.color);
   });
 
-  it("sorts in config order, then LINK, then uncategorised", () => {
+  it("sorts in config order, then SYSTEM, then uncategorised", () => {
     updateCategories("B,bg-red-500,2\nA,bg-sky-500,1");
     expect(getCategoryRank("B")).toBe(0);
     expect(getCategoryRank("A")).toBe(1);
-    expect(getCategoryRank(LINK_CATEGORY.name)).toBe(2);
+    expect(getCategoryRank(SYSTEM_CATEGORY.name)).toBe(2);
     expect(getCategoryRank(DEFAULT_CATEGORY.name)).toBe(3);
   });
 

@@ -32,9 +32,9 @@ export const DEFAULT_CATEGORY = {
   color: "bg-zinc-600"
 };
 
-/** PECAN's own link rows, like __car_link__, which have no CAN ID. */
-export const LINK_CATEGORY = {
-  name: "LINK",
+/** PECAN's own rows, like __car_link__ and __car_pi__, which have no CAN ID. */
+export const SYSTEM_CATEGORY = {
+  name: "SYSTEM",
   color: "bg-slate-600"
 };
 
@@ -145,7 +145,7 @@ export function determineCategory(
   explicitCategory?: string
 ): string {
   if (explicitCategory) return explicitCategory;
-  if (/^__(car_link|link_|system_stats)/.test(msgID)) return LINK_CATEGORY.name;
+  if (msgID.startsWith("__")) return SYSTEM_CATEGORY.name;
 
   const numericId = parseId(msgID);
   if (isNaN(numericId)) return DEFAULT_CATEGORY.name;
@@ -162,16 +162,16 @@ export function determineCategory(
  * @returns Tailwind CSS color class
  */
 export function getCategoryColor(categoryName: string): string {
-  if (categoryName === LINK_CATEGORY.name) return LINK_CATEGORY.color;
+  if (categoryName === SYSTEM_CATEGORY.name) return SYSTEM_CATEGORY.color;
   const category = CATEGORIES.find(cat => cat.name === categoryName);
   return category?.color ?? DEFAULT_CATEGORY.color;
 }
 
-/** Where a category sorts: in config order, then LINK, then NO CAT. */
+/** Where a category sorts: in config order, then SYSTEM, then NO CAT. */
 export function getCategoryRank(categoryName: string): number {
   const index = CATEGORIES.findIndex(cat => cat.name === categoryName);
   if (index >= 0) return index;
-  return categoryName === LINK_CATEGORY.name ? CATEGORIES.length : CATEGORIES.length + 1;
+  return categoryName === SYSTEM_CATEGORY.name ? CATEGORIES.length : CATEGORIES.length + 1;
 }
 
 /**

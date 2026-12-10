@@ -9,6 +9,7 @@ export const DIAG_MSG_IDS = {
   LINK_THROUGHPUT: '__link_throughput__',
   LINK_RADIO: '__link_radio__',
   CAR_LINK: '__car_link__',
+  CAR_PI: '__car_pi__',
   HEARTBEAT: '__heartbeat__',
 } as const;
 
@@ -123,6 +124,17 @@ class TelemetryHandler {
         rawData: '',
         timestamp: ts,
       });
+      // The car Pi's own readings, sent by the car in its stream. null when stale or absent.
+      const carPi = msg.car_pi;
+      if (carPi && typeof carPi === 'object' && typeof carPi.cpu_temp_c === 'number') {
+        dataStore.ingestMessage({
+          msgID: DIAG_MSG_IDS.CAR_PI,
+          messageName: 'Car Pi',
+          data: { cpu_temp: { sensorReading: carPi.cpu_temp_c, unit: '°C' } },
+          rawData: '',
+          timestamp: ts,
+        });
+      }
       return true;
     }
 

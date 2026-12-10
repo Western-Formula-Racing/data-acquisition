@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { SignalRef } from "../../lib/systemLinkConfig";
+import { sameSignal, toFraction, type SignalRef } from "../../lib/systemLinkConfig";
 import { useLatestMessage } from "../../lib/useDataStore";
+import { getValueDefs, type DbcSignalRef } from "../../utils/canProcessor";
 
 /** Nothing new for this long counts as stale. */
 export const STALE_AFTER_MS = 2000;
@@ -68,3 +69,40 @@ export function useSignalReading(signal: SignalRef): SignalReading {
     fresh: isFresh(receivedAt, now),
   };
 }
+
+/** A pedal reading as a fraction of travel, for its bar, plus a tooltip. */
+export function usePedal(signal: SignalRef, fullScale: number | null, signals: DbcSignalRef[]) {
+  const reading = useSignalReading(signal);
+  const dbc = signals.find((s) => sameSignal(s, signal));
+  const toPedalFraction = (value: number) => toFraction(value, dbc?.min, dbc?.max, fullScale);
+  const fraction = reading.value === null ? null : toPedalFraction(reading.value);
+  const title = !dbc
+    ? `${signal.signalName} isn't in the loaded DBC`
+    : fraction === null
+      ? `${signal.signalName}: no data yet`
+      : `${signal.signalName}: ${Math.round(fraction * 100)}%`;
+  return { fraction, fresh: reading.fresh, title, toPedalFraction };
+}
+
+/**
+ * Below this the DC bus counts as off: 60 V is where FSAE rules start calling it high
+ * voltage. The inverter's bus voltage reads near 0 whenever the accumulator is
+ * disconnected, which looks alarming as a number.
+ */
+export const HV_ON_V = 60;
+
+/** The VCU's state machine, which the team DBC names (START, PRECHARGE_OK, DRIVE...). */
+export const VCU_STATE_SIGNAL: SignalRef = { msgID: "0x7D2", signalName: "State" };
+
+/** The VCU state's name, or null if it isn't coming in or the DBC doesn't name it. */
+export function useVcuStateName(signals: DbcSignalRef[]): string | null {
+  const reading = useSignalReading(VCU_STATE_SIGNAL);
+  if (reading.value === null || !reading.fresh || !signals.some((s) => sameSignal(s, VCU_STATE_SIGNAL))) return null;
+  return getValueDefs(VCU_STATE_SIGNAL.signalName)?.[reading.value] ?? null;
+}
+
+/** The car Pi's CPU temperature, which the base passes on as PECAN's __car_pi__ row. */
+export const CAR_PI_TEMP_SIGNAL: SignalRef = { msgID: "__car_pi__", signalName: "cpu_temp" };
+/** The Pi 4 starts slowing itself down at 80 °C. */
+export const CAR_PI_HOT_C = 80;
+export const CAR_PI_WARM_C = 70;
